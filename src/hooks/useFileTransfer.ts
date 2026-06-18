@@ -2,6 +2,8 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import type { DataConnection } from 'peerjs';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
+import { ForegroundService } from '@capawesome-team/capacitor-android-foreground-service';
+import { formatBytes } from '../utils/helpers';
 
 const CHUNK_SIZE = 128 * 1024; // 128KB chunks
 const MAX_BUFFER = 1024 * 1024 * 16; // 16MB buffer limit for WebRTC
@@ -108,6 +110,62 @@ export function useFileTransfer(connection: DataConnection | null) {
     };
   }, [isSending, isReceiving, requestWakeLock]);
 
+  // Start / Stop Android Foreground Service based on active transfer state
+  useEffect(() => {
+    if (Capacitor.getPlatform() !== 'android') return;
+
+    const manageForegroundService = async () => {
+      try {
+        if (isSending || isReceiving) {
+          console.log('Starting Foreground Service...');
+          await ForegroundService.startForegroundService({
+            id: 1001,
+            title: isSending ? 'Sending file...' : 'Receiving file...',
+            body: 'Transferring in background. Keep app open.',
+            smallIcon: 'ic_launcher',
+          });
+        } else {
+          console.log('Stopping Foreground Service...');
+          await ForegroundService.stopForegroundService();
+        }
+      } catch (err) {
+        console.warn('Failed to manage Foreground Service:', err);
+      }
+    };
+
+    manageForegroundService();
+
+    return () => {
+      if (Capacitor.getPlatform() === 'android') {
+        ForegroundService.stopForegroundService().catch((e) =>
+          console.warn('Failed to stop Foreground Service on cleanup:', e)
+        );
+      }
+    };
+  }, [isSending, isReceiving]);
+
+  // Update Android Foreground Service notification with progress and speed
+  useEffect(() => {
+    if (Capacitor.getPlatform() !== 'android' || !progress) return;
+    if (!isSending && !isReceiving) return;
+
+    const updateNotification = async () => {
+      try {
+        const titleText = isSending ? 'Sending file...' : 'Receiving file...';
+        const speedText = formatBytes(progress.speed);
+        await ForegroundService.updateForegroundService({
+          id: 1001,
+          title: titleText,
+          body: `Progress: ${progress.progress}% (${speedText}/s)`,
+          smallIcon: 'ic_launcher',
+        });
+      } catch (err) {
+        console.warn('Failed to update Foreground Service progress:', err);
+      }
+    };
+
+    updateNotification();
+  }, [progress, isSending, isReceiving]);
 
   // Receiving state
   const receiveBuffer = useRef<ArrayBuffer[]>([]);

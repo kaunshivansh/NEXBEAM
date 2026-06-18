@@ -13,6 +13,7 @@
     "@capacitor/app": "^8.1.0",
     "@capacitor/core": "^8.4.0",
     "@capacitor/filesystem": "^8.1.2",
+    "@capawesome-team/capacitor-android-foreground-service": "^8.1.0",
     "capacitor-zeroconf": "^4.0.0",
     "html5-qrcode": "^2.3.8",
     "lucide-react": "^1.21.0",
