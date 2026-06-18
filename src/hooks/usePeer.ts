@@ -82,6 +82,11 @@ export function usePeer() {
     const iceConfig = {
       iceServers: [
         { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun.nextcloud.com:443' },
+        { urls: 'stun:stun.bethesda.net:3478' },
+        { urls: 'stun:stun.freeswitch.org:3478' },
+        { urls: 'stun:stun.sonetel.net:3478' },
+        { urls: 'stun:stun.voipia.net:3478' },
         { urls: 'stun:stun.relay.metered.ca:80' },
         {
           urls: 'turn:global.relay.metered.ca:80',
