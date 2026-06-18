@@ -3,10 +3,15 @@ import Peer, { type DataConnection } from 'peerjs';
 import { Capacitor } from '@capacitor/core';
 import { App } from '@capacitor/app';
 
+const SIGNALING_TIMEOUT_MS = 15_000;
 
-const SIGNALING_TIMEOUT_MS = 15_000; // 15 seconds to connect to signaling server
-
-export type PeerStatus = 'disconnected' | 'connecting' | 'idle_connected' | 'connected' | 'error' | 'waiting_approval';
+export type PeerStatus = 
+  | 'disconnected' 
+  | 'connecting' 
+  | 'idle_connected' 
+  | 'connected' 
+  | 'error' 
+  | 'waiting_approval';
 
 export function usePeer() {
   const [peerId, setPeerId] = useState<string | null>(null);
@@ -16,9 +21,21 @@ export function usePeer() {
   const [pendingConnection, setPendingConnection] = useState<DataConnection | null>(null);
   
   const peerRef = useRef<Peer | null>(null);
+  const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  // Register a timeout to clean up on unmount or reset
+  const setTrackedTimeout = useCallback((fn: () => void, ms: number) => {
+    const id = setTimeout(fn, ms);
+    timersRef.current.push(id);
+    return id;
+  }, []);
+
+  const clearTrackedTimeouts = useCallback(() => {
+    timersRef.current.forEach(clearTimeout);
+    timersRef.current = [];
+  }, []);
 
   const setupConnection = useCallback((conn: DataConnection) => {
-    // If connection is already open when the event fires
     if (conn.open) {
       setConnection(conn);
       setStatus('connected');
@@ -47,7 +64,6 @@ export function usePeer() {
       const conn = pendingConnection;
       setPendingConnection(null);
       setupConnection(conn);
-      // Send approval confirmation control signal to connection
       conn.send({ type: 'connection_approved' });
     }
   }, [pendingConnection, setupConnection]);
@@ -55,30 +71,28 @@ export function usePeer() {
   const rejectConnection = useCallback(() => {
     if (pendingConnection) {
       pendingConnection.send({ type: 'connection_rejected' });
-      // Small delay before close to allow the packet to send
       const conn = pendingConnection;
-      setTimeout(() => {
+      setTrackedTimeout(() => {
         conn.close();
       }, 500);
       setPendingConnection(null);
       setStatus('idle_connected');
     }
-  }, [pendingConnection]);
+  }, [pendingConnection, setTrackedTimeout]);
 
   const initializePeer = useCallback((id?: string) => {
     if (peerRef.current) {
       peerRef.current.destroy();
     }
     
+    clearTrackedTimeouts();
     setStatus('connecting');
     setError(null);
     setConnection(null);
     setPendingConnection(null);
     
-    // Set debug levels dynamically (2 for dev, 0 for production to remove logs)
     const debugLevel = import.meta.env.DEV ? 2 : 0;
 
-    // ICE servers: STUN for NAT traversal + TURN relay fallback for restrictive networks
     const iceConfig = {
       iceServers: [
         { urls: 'stun:stun.l.google.com:19302' },
@@ -111,52 +125,50 @@ export function usePeer() {
       ],
     };
 
-    // We prefix the ID to avoid random collisions, if no ID is passed we don't force a specific ID.
     const peerOptions = { debug: debugLevel, config: iceConfig };
     const peer = id 
       ? new Peer(`nexbeam-${id}`, peerOptions) 
       : new Peer(peerOptions);
 
-    // Timeout: if signaling server never responds, transition to error
-    // so the user can go back instead of being stuck forever.
     let signalingResolved = false;
-    const signalingTimeout = setTimeout(() => {
+    
+    setTrackedTimeout(() => {
       if (!signalingResolved) {
         signalingResolved = true;
         console.warn('Signaling server connection timed out.');
         setError('Could not reach the server. Check your internet connection and try again.');
         setStatus('error');
-        try { peer.destroy(); } catch (_) { /* ignore */ }
+        try { 
+          peer.destroy(); 
+        } catch {
+          // ignore
+        }
       }
     }, SIGNALING_TIMEOUT_MS);
 
     peer.on('open', (assignedId) => {
       signalingResolved = true;
-      clearTimeout(signalingTimeout);
       setPeerId(assignedId.replace('nexbeam-', ''));
       setStatus('idle_connected');
     });
 
     peer.on('connection', (conn) => {
-      // Prompt user for connection approval
       setPendingConnection(conn);
       setStatus('waiting_approval');
     });
 
     peer.on('error', (err) => {
       signalingResolved = true;
-      clearTimeout(signalingTimeout);
       console.error('PeerJS Error:', err);
       
       if (err.type === 'peer-unavailable') {
         setError('The code entered is invalid or the other device is not online.');
         setStatus('error');
       } else if (err.type === 'webrtc') {
-        // WebRTC negotiation errors are handled locally by connectToPeer retries
         console.warn('WebRTC negotiation error occurred during peer setup:', err);
       } else if (['network', 'socket-error', 'socket-closed'].includes(err.type)) {
         console.warn('Signaling server network error. Attempting background reconnect...');
-        setTimeout(() => {
+        setTrackedTimeout(() => {
           if (peerRef.current && peerRef.current.disconnected && !peerRef.current.destroyed) {
             peerRef.current.reconnect();
           }
@@ -169,11 +181,8 @@ export function usePeer() {
 
     peer.on('disconnected', () => {
       signalingResolved = true;
-      clearTimeout(signalingTimeout);
       console.log('Peer disconnected from signaling server.');
       
-      // Do NOT destroy the connection if we are already connected to a peer.
-      // The WebRTC data channel persists independently of the signaling server.
       setStatus((prev) => {
         if (prev === 'connected' || prev === 'waiting_approval') {
           return prev;
@@ -181,8 +190,7 @@ export function usePeer() {
         return 'disconnected';
       });
 
-      // Auto-reconnect to signaling server in background
-      setTimeout(() => {
+      setTrackedTimeout(() => {
         if (peerRef.current && peerRef.current.disconnected && !peerRef.current.destroyed) {
           console.log('Attempting background reconnection to signaling server...');
           peerRef.current.reconnect();
@@ -191,19 +199,17 @@ export function usePeer() {
     });
 
     peerRef.current = peer;
-  }, []);
+  }, [clearTrackedTimeouts, setTrackedTimeout]);
 
   const connectToPeer = useCallback((targetId: string) => {
     if (!peerRef.current) return;
     
     let attempts = 0;
     const maxAttempts = 3;
-    let timeoutId: any = null;
 
     const attemptConnect = () => {
       if (!peerRef.current || peerRef.current.destroyed) return;
 
-      // If peer is disconnected from signaling server, attempt reconnection first
       if (peerRef.current.disconnected) {
         console.log('Peer is disconnected from signaling server, reconnecting...');
         peerRef.current.reconnect();
@@ -218,16 +224,14 @@ export function usePeer() {
         reliable: true,
       });
 
-
-      // 15 second connection handshake timeout (longer to allow for ICE candidate gathering/TURN)
-      timeoutId = setTimeout(() => {
+      const handshakeTimeout = setTrackedTimeout(() => {
         if (conn && !conn.open) {
           console.warn(`Connection handshake attempt ${attempts} timed out.`);
           conn.close();
           
           if (attempts < maxAttempts) {
             console.log(`Retrying connection in 2 seconds...`);
-            setTimeout(attemptConnect, 2000);
+            setTrackedTimeout(attemptConnect, 2000);
           } else {
             setError('Connection attempt timed out. Please check the code and try again.');
             setStatus('error');
@@ -236,18 +240,18 @@ export function usePeer() {
       }, 15000);
 
       conn.on('open', () => {
-        clearTimeout(timeoutId);
+        clearTimeout(handshakeTimeout);
         console.log('Connection established successfully on attempt', attempts);
         setupConnection(conn);
       });
 
       conn.on('error', (err) => {
-        clearTimeout(timeoutId);
+        clearTimeout(handshakeTimeout);
         console.error(`Connection attempt ${attempts} error:`, err);
         
         if (attempts < maxAttempts) {
           console.log(`Retrying connection in 2 seconds...`);
-          setTimeout(attemptConnect, 2000);
+          setTrackedTimeout(attemptConnect, 2000);
         } else {
           setError(err.message || 'Negotiation of connection failed. Please try again.');
           setStatus('error');
@@ -256,10 +260,10 @@ export function usePeer() {
     };
 
     attemptConnect();
-  }, [setupConnection]);
-
+  }, [setupConnection, setTrackedTimeout]);
 
   const disconnect = useCallback(() => {
+    clearTrackedTimeouts();
     if (peerRef.current) {
       peerRef.current.destroy();
       peerRef.current = null;
@@ -268,9 +272,9 @@ export function usePeer() {
     setPendingConnection(null);
     setPeerId(null);
     setStatus('disconnected');
-  }, []);
+  }, [clearTrackedTimeouts]);
 
-  // Reconnect to signaling server when app comes back to foreground on native platforms
+  // Reconnect when app comes back to foreground
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
 
@@ -294,12 +298,12 @@ export function usePeer() {
   // Cleanup on unmount
   useEffect(() => {
     return () => {
+      clearTrackedTimeouts();
       if (peerRef.current) {
         peerRef.current.destroy();
       }
     };
-  }, []);
-
+  }, [clearTrackedTimeouts]);
 
   return { 
     peerId, 

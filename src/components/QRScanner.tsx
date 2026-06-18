@@ -9,6 +9,15 @@ interface QRScannerProps {
 
 export function QRScanner({ onScan, onClose }: QRScannerProps) {
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  
+  // Use refs to prevent camera restarts if parent callbacks change identities
+  const onScanRef = useRef(onScan);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onScanRef.current = onScan;
+    onCloseRef.current = onClose;
+  }, [onScan, onClose]);
 
   useEffect(() => {
     const html5QrCode = new Html5Qrcode('qr-reader');
@@ -22,20 +31,19 @@ export function QRScanner({ onScan, onClose }: QRScannerProps) {
         aspectRatio: 1.0,
       },
       (decodedText) => {
-        // Success
-        if (scannerRef.current) {
+        if (scannerRef.current && scannerRef.current.isScanning) {
           scannerRef.current.stop().then(() => {
-            onScan(decodedText);
+            onScanRef.current(decodedText);
           }).catch(console.error);
         }
       },
       () => {
-        // Parse errors are expected continuously while scanning, ignore them
+        // Continuous scanning parse errors are expected, ignore them safely
       }
     ).catch((err) => {
       console.error('Failed to start scanner', err);
       alert('Camera access denied or unavailable.');
-      onClose();
+      onCloseRef.current();
     });
 
     return () => {
@@ -43,16 +51,17 @@ export function QRScanner({ onScan, onClose }: QRScannerProps) {
         scannerRef.current.stop().catch(console.error);
       }
     };
-  }, [onScan, onClose]);
+  }, []); // Run exactly once on mount
 
   return (
     <div className="fixed inset-0 z-50 bg-black/90 flex flex-col items-center justify-center p-4 animate-in fade-in">
       <div className="w-full max-w-sm relative">
         <button 
           onClick={onClose}
-          className="absolute -top-12 right-0 p-2 text-white/70 hover:text-white bg-white/10 rounded-full transition-colors z-10"
+          className="absolute -top-12 right-0 p-2 text-white/70 hover:text-white bg-white/10 rounded-full transition-colors z-10 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          aria-label="Close QR Scanner"
         >
-          <X size={24} />
+          <X size={24} aria-hidden="true" />
         </button>
         <div className="rounded-2xl overflow-hidden bg-black border-2 border-indigo-500 shadow-[0_0_30px_rgba(99,102,241,0.3)]">
           <div id="qr-reader" className="w-full" />
