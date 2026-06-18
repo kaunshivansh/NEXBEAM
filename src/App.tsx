@@ -351,17 +351,32 @@ function App() {
                   <p className="text-slate-400 text-sm">{transferResult.message}</p>
                   <div className="flex gap-3 w-full">
                     <button
+                      type="button"
                       onClick={handleBack}
-                      className="flex-1 bg-slate-700 hover:bg-slate-600 text-white p-3 rounded-xl font-medium transition-all"
+                      className="flex-1 bg-slate-700 hover:bg-slate-600 active:bg-slate-500 text-white p-3 rounded-xl font-medium transition-colors relative z-10"
                     >
                       Done
                     </button>
                     {connection && transferResult.status === 'success' && (
-                      <label className="flex-1 cursor-pointer group flex items-center justify-center gap-2 bg-indigo-500 hover:bg-indigo-600 text-white p-3 rounded-xl font-medium transition-all">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const input = document.createElement('input');
+                          input.type = 'file';
+                          input.onchange = (e) => {
+                            const target = e.target as HTMLInputElement;
+                            if (target.files && target.files.length > 0) {
+                              resetTransfer();
+                              sendFile(target.files[0]);
+                            }
+                          };
+                          input.click();
+                        }}
+                        className="flex-1 flex items-center justify-center gap-2 bg-indigo-500 hover:bg-indigo-600 active:bg-indigo-400 text-white p-3 rounded-xl font-medium transition-colors"
+                      >
                         <Send size={16} />
                         Send Another
-                        <input type="file" className="hidden" onChange={(e) => { resetTransfer(); handleFileSelect(e); }} />
-                      </label>
+                      </button>
                     )}
                   </div>
                 </div>
