@@ -1,0 +1,275 @@
+import { useState, useCallback, useEffect, useRef } from 'react';
+import type { DataConnection } from 'peerjs';
+import { Capacitor } from '@capacitor/core';
+import { Filesystem, Directory } from '@capacitor/filesystem';
+
+const CHUNK_SIZE = 128 * 1024; // 128KB chunks
+const MAX_BUFFER = 1024 * 1024 * 16; // 16MB buffer limit for WebRTC
+
+export type TransferMetadata = {
+  type: 'metadata';
+  name: string;
+  size: number;
+  fileType: string;
+  hash?: string; // SHA-256 checksum
+};
+
+export type TransferProgress = {
+  progress: number; // 0 to 100
+  bytesTransferred: number;
+  totalBytes: number;
+  speed: number; // bytes per second
+};
+
+// Helper to compute SHA-256 of a File or Blob in browser
+async function computeSHA256(file: Blob): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function useFileTransfer(connection: DataConnection | null) {
+  const [progress, setProgress] = useState<TransferProgress | null>(null);
+  const [isSending, setIsSending] = useState(false);
+  const [isReceiving, setIsReceiving] = useState(false);
+  const [metadata, setMetadataState] = useState<TransferMetadata | null>(null);
+  
+  // Use refs to avoid stale closures in event listeners
+  const connectionRef = useRef<DataConnection | null>(null);
+  const metadataRef = useRef<TransferMetadata | null>(null);
+  
+  useEffect(() => {
+    connectionRef.current = connection;
+  }, [connection]);
+
+  const setMetadata = (meta: TransferMetadata | null) => {
+    metadataRef.current = meta;
+    setMetadataState(meta);
+  };
+
+  // Receiving state
+  const receiveBuffer = useRef<ArrayBuffer[]>([]);
+  const receivedBytes = useRef(0);
+  const startTime = useRef<number>(0);
+
+  // Send a file
+  const sendFile = useCallback(async (file: File) => {
+    const conn = connectionRef.current;
+    if (!conn) return;
+
+    setIsSending(true);
+    setProgress({ progress: 0, bytesTransferred: 0, totalBytes: file.size, speed: 0 });
+    startTime.current = Date.now();
+
+    let fileHash = '';
+    try {
+      fileHash = await computeSHA256(file);
+    } catch (err) {
+      console.error('Failed to compute checksum:', err);
+    }
+
+    // 1. Send metadata
+    const meta: TransferMetadata = {
+      type: 'metadata',
+      name: file.name,
+      size: file.size,
+      fileType: file.type,
+      hash: fileHash
+    };
+    conn.send(meta);
+
+    // 2. Chunk and send
+    let offset = 0;
+    const reader = new FileReader();
+
+    const readNextChunk = () => {
+      const slice = file.slice(offset, offset + CHUNK_SIZE);
+      reader.readAsArrayBuffer(slice);
+    };
+
+    reader.onload = async (e) => {
+      if (!e.target || !e.target.result) return;
+      
+      const arrayBuffer = e.target.result as ArrayBuffer;
+      
+      // Await buffer to clear if too full
+      const dataChannel = conn.dataChannel;
+      if (dataChannel && dataChannel.bufferedAmount > MAX_BUFFER) {
+        await new Promise<void>((resolve) => {
+          const onLow = () => {
+            dataChannel.removeEventListener('bufferedamountlow', onLow);
+            resolve();
+          };
+          dataChannel.addEventListener('bufferedamountlow', onLow);
+        });
+      }
+
+      conn.send(arrayBuffer);
+      offset += arrayBuffer.byteLength;
+
+      const elapsedSec = (Date.now() - startTime.current) / 1000;
+      const speed = elapsedSec > 0 ? offset / elapsedSec : 0;
+
+      setProgress({
+        progress: Math.floor((offset / file.size) * 100),
+        bytesTransferred: offset,
+        totalBytes: file.size,
+        speed,
+      });
+
+      if (offset < file.size) {
+        readNextChunk();
+      } else {
+        setIsSending(false);
+        // Inform recipient we're done
+        conn.send({ type: 'complete' });
+      }
+    };
+
+    // Begin reading
+    readNextChunk();
+
+  }, []);
+
+  // Handle incoming data
+  useEffect(() => {
+    if (!connection) return;
+
+    const handleData = async (data: unknown) => {
+      const currentMeta = metadataRef.current;
+      const conn = connectionRef.current;
+
+      // Handle binary chunks first
+      if (data instanceof ArrayBuffer || ArrayBuffer.isView(data) || data instanceof Blob) {
+        if (!currentMeta) return;
+        
+        let arrayBuffer: ArrayBuffer;
+        if (data instanceof ArrayBuffer) {
+          arrayBuffer = data;
+        } else if (ArrayBuffer.isView(data)) {
+          arrayBuffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+        } else { // Blob
+          arrayBuffer = await data.arrayBuffer();
+        }
+
+        receiveBuffer.current.push(arrayBuffer);
+        receivedBytes.current += arrayBuffer.byteLength;
+        
+        const elapsedSec = (Date.now() - startTime.current) / 1000;
+        const speed = elapsedSec > 0 ? receivedBytes.current / elapsedSec : 0;
+        
+        setProgress({
+          progress: Math.floor((receivedBytes.current / currentMeta.size) * 100),
+          bytesTransferred: receivedBytes.current,
+          totalBytes: currentMeta.size,
+          speed,
+        });
+        return;
+      }
+
+      // Handle JSON control messages
+      if (data && typeof data === 'object' && 'type' in data) {
+        const msgType = (data as Record<string, unknown>).type;
+        
+        if (msgType === 'metadata') {
+          const meta = data as TransferMetadata;
+          
+          // 1. File size validation (e.g., max 4GB = 4 * 1024 * 1024 * 1024 bytes)
+          const MAX_ALLOWED_SIZE = 4 * 1024 * 1024 * 1024;
+          if (meta.size <= 0 || meta.size > MAX_ALLOWED_SIZE) {
+            console.error('Invalid or excessive file size:', meta.size);
+            if (conn) {
+              conn.send({ type: 'error', message: 'File size validation failed. Size limit exceeded.' });
+              conn.close();
+            }
+            return;
+          }
+          
+          // 2. Filename sanitization (prevent path traversal, remove hidden flags, normalize)
+          let sanitizedName = meta.name.replace(/[/\\]/g, '_'); // Replace slashes with underscores
+          sanitizedName = sanitizedName.replace(/^\.+/, ''); // Remove leading dots
+          // Keep alphanumeric, spaces, dashes, underscores, and dots only
+          sanitizedName = sanitizedName.replace(/[^a-zA-Z0-9_\-\. ]/g, ''); 
+          if (!sanitizedName || sanitizedName === 'CON' || sanitizedName === 'PRN' || sanitizedName === 'AUX' || sanitizedName === 'NUL') {
+            sanitizedName = 'downloaded_file';
+          }
+          
+          const cleanMeta: TransferMetadata = {
+            ...meta,
+            name: sanitizedName
+          };
+          
+          setMetadata(cleanMeta);
+          setIsReceiving(true);
+          receiveBuffer.current = [];
+          receivedBytes.current = 0;
+          startTime.current = Date.now();
+          setProgress({ progress: 0, bytesTransferred: 0, totalBytes: cleanMeta.size, speed: 0 });
+        } else if (msgType === 'complete') {
+          setIsReceiving(false);
+          if (currentMeta) {
+            const blob = new Blob(receiveBuffer.current, { type: currentMeta.fileType });
+            
+            // Verify file integrity check if hash exists
+            if (currentMeta.hash) {
+              try {
+                const receivedHash = await computeSHA256(blob);
+                if (receivedHash !== currentMeta.hash) {
+                  console.error('File integrity verification failed!', receivedHash, 'vs', currentMeta.hash);
+                  alert('Security Alert: The received file failed integrity check verification and has been discarded.');
+                  receiveBuffer.current = [];
+                  setMetadata(null);
+                  return;
+                }
+              } catch (e) {
+                console.error('Failed verification calculation', e);
+              }
+            }
+
+            if (Capacitor.isNativePlatform()) {
+              const reader = new FileReader();
+              reader.readAsDataURL(blob);
+              reader.onloadend = async () => {
+                try {
+                  const base64data = reader.result as string;
+                  const base64 = base64data.split(',')[1];
+                  
+                  await Filesystem.writeFile({
+                    path: currentMeta.name,
+                    data: base64,
+                    directory: Directory.Documents,
+                  });
+                  alert(`File saved to your Documents folder: ${currentMeta.name}`);
+                } catch (e: any) {
+                  console.error('Error saving file natively:', e);
+                  alert(`Failed to save file: ${e.message}`);
+                }
+              };
+            } else {
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = currentMeta.name;
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+              URL.revokeObjectURL(url);
+            }
+            
+            // Reset
+            receiveBuffer.current = [];
+            setMetadata(null);
+          }
+        }
+      }
+    };
+
+    connection.on('data', handleData);
+    return () => {
+      connection.off('data', handleData);
+    };
+  }, [connection]);
+
+  return { sendFile, progress, isSending, isReceiving, metadata };
+}
