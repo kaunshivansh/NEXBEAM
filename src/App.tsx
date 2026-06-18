@@ -27,7 +27,7 @@ function App() {
     connectToPeer, 
     disconnect 
   } = usePeer();
-  const { sendFile, progress, isSending, isReceiving, metadata } = useFileTransfer(connection);
+  const { sendFile, progress, isSending, isReceiving, metadata, transferResult, resetTransfer } = useFileTransfer(connection);
   const { localDevices, discoveryError } = useLocalDiscovery(peerId);
   const isNative = Capacitor.isNativePlatform();
 
@@ -95,11 +95,12 @@ function App() {
 
   const handleBack = useCallback(() => {
     disconnect();
+    resetTransfer();
     setMode('idle');
     setCodeInput('');
     setValidationError(null);
     initializePeer(); // Re-initialize to get back on the local network radar
-  }, [disconnect, initializePeer]);
+  }, [disconnect, initializePeer, resetTransfer]);
 
   const handleConnectSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -292,7 +293,7 @@ function App() {
                 </div>
               )}
 
-              {connection && status === 'connected' && !isSending && (
+              {connection && status === 'connected' && !isSending && !transferResult && (
                 <div className="flex flex-col items-center gap-6 w-full animate-in fade-in slide-in-from-bottom-4 duration-300">
                   <div className="w-16 h-16 bg-green-500/10 text-green-500 rounded-full flex items-center justify-center mb-2">
                     <CheckCircle2 size={32} />
@@ -329,6 +330,39 @@ function App() {
                   <div className="flex justify-between items-center text-sm font-mono text-slate-400 bg-slate-900 p-3 rounded-lg border border-slate-700">
                     <span>{progress.progress}%</span>
                     <span>{formatBytes(progress.speed)}/s</span>
+                  </div>
+                </div>
+              )}
+
+              {/* Send Complete */}
+              {transferResult && !isSending && (
+                <div className="flex flex-col items-center gap-6 w-full animate-in fade-in zoom-in duration-300">
+                  <div className={`w-16 h-16 rounded-full flex items-center justify-center mb-2 ${
+                    transferResult.status === 'success' ? 'bg-green-500/10 text-green-500' : 'bg-red-500/10 text-red-500'
+                  }`}>
+                    {transferResult.status === 'success' ? <CheckCircle2 size={32} /> : <XCircle size={32} />}
+                  </div>
+                  <h3 className="text-xl font-bold text-white">
+                    {transferResult.status === 'success' ? 'Transfer Complete!' : 'Transfer Failed'}
+                  </h3>
+                  {transferResult.fileName && (
+                    <p className="text-slate-400 text-sm font-mono truncate max-w-full">{transferResult.fileName}</p>
+                  )}
+                  <p className="text-slate-400 text-sm">{transferResult.message}</p>
+                  <div className="flex gap-3 w-full">
+                    <button
+                      onClick={handleBack}
+                      className="flex-1 bg-slate-700 hover:bg-slate-600 text-white p-3 rounded-xl font-medium transition-all"
+                    >
+                      Done
+                    </button>
+                    {connection && transferResult.status === 'success' && (
+                      <label className="flex-1 cursor-pointer group flex items-center justify-center gap-2 bg-indigo-500 hover:bg-indigo-600 text-white p-3 rounded-xl font-medium transition-all">
+                        <Send size={16} />
+                        Send Another
+                        <input type="file" className="hidden" onChange={(e) => { resetTransfer(); handleFileSelect(e); }} />
+                      </label>
+                    )}
                   </div>
                 </div>
               )}
@@ -410,7 +444,7 @@ function App() {
                  </div>
               )}
 
-              {connection && status === 'connected' && !isReceiving && (
+              {connection && status === 'connected' && !isReceiving && !transferResult && (
                  <div className="flex flex-col items-center gap-6 text-center animate-in fade-in zoom-in duration-300">
                    <div className="w-16 h-16 bg-green-500/10 text-green-500 rounded-full flex items-center justify-center mb-2">
                      <CheckCircle2 size={32} />
@@ -442,6 +476,30 @@ function App() {
                     <span>{progress.progress}%</span>
                     <span>{formatBytes(progress.speed)}/s</span>
                   </div>
+                </div>
+              )}
+
+              {/* Receive Complete */}
+              {transferResult && !isReceiving && (
+                <div className="flex flex-col items-center gap-6 w-full text-center animate-in fade-in zoom-in duration-300">
+                  <div className={`w-16 h-16 rounded-full flex items-center justify-center mb-2 ${
+                    transferResult.status === 'success' ? 'bg-green-500/10 text-green-500' : 'bg-red-500/10 text-red-500'
+                  }`}>
+                    {transferResult.status === 'success' ? <CheckCircle2 size={32} /> : <XCircle size={32} />}
+                  </div>
+                  <h3 className="text-xl font-bold text-white">
+                    {transferResult.status === 'success' ? 'File Received!' : 'Receive Failed'}
+                  </h3>
+                  {transferResult.fileName && (
+                    <p className="text-slate-400 text-sm font-mono truncate max-w-full">{transferResult.fileName}</p>
+                  )}
+                  <p className="text-slate-400 text-sm">{transferResult.message}</p>
+                  <button
+                    onClick={handleBack}
+                    className="w-full bg-slate-700 hover:bg-slate-600 text-white p-3 rounded-xl font-medium transition-all"
+                  >
+                    Done
+                  </button>
                 </div>
               )}
             </div>

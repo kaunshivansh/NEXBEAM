@@ -21,6 +21,12 @@ export type TransferProgress = {
   speed: number; // bytes per second
 };
 
+export type TransferResult = {
+  status: 'success' | 'error';
+  message: string;
+  fileName?: string;
+};
+
 // Helper to compute SHA-256 of a File or Blob in browser
 async function computeSHA256(file: Blob): Promise<string> {
   const buffer = await file.arrayBuffer();
@@ -34,6 +40,7 @@ export function useFileTransfer(connection: DataConnection | null) {
   const [isSending, setIsSending] = useState(false);
   const [isReceiving, setIsReceiving] = useState(false);
   const [metadata, setMetadataState] = useState<TransferMetadata | null>(null);
+  const [transferResult, setTransferResult] = useState<TransferResult | null>(null);
   
   // Use refs to avoid stale closures in event listeners
   const connectionRef = useRef<DataConnection | null>(null);
@@ -53,11 +60,23 @@ export function useFileTransfer(connection: DataConnection | null) {
   const receivedBytes = useRef(0);
   const startTime = useRef<number>(0);
 
+  // Reset all transfer state so the UI is fully interactive again
+  const resetTransfer = useCallback(() => {
+    setProgress(null);
+    setIsSending(false);
+    setIsReceiving(false);
+    setMetadata(null);
+    setTransferResult(null);
+    receiveBuffer.current = [];
+    receivedBytes.current = 0;
+  }, []);
+
   // Send a file
   const sendFile = useCallback(async (file: File) => {
     const conn = connectionRef.current;
     if (!conn) return;
 
+    setTransferResult(null);
     setIsSending(true);
     setProgress({ progress: 0, bytesTransferred: 0, totalBytes: file.size, speed: 0 });
     startTime.current = Date.now();
@@ -122,6 +141,7 @@ export function useFileTransfer(connection: DataConnection | null) {
         readNextChunk();
       } else {
         setIsSending(false);
+        setTransferResult({ status: 'success', message: 'File sent successfully!', fileName: file.name });
         // Inform recipient we're done
         conn.send({ type: 'complete' });
       }
@@ -217,7 +237,7 @@ export function useFileTransfer(connection: DataConnection | null) {
                 const receivedHash = await computeSHA256(blob);
                 if (receivedHash !== currentMeta.hash) {
                   console.error('File integrity verification failed!', receivedHash, 'vs', currentMeta.hash);
-                  alert('Security Alert: The received file failed integrity check verification and has been discarded.');
+                  setTransferResult({ status: 'error', message: 'File failed integrity check and was discarded.', fileName: currentMeta.name });
                   receiveBuffer.current = [];
                   setMetadata(null);
                   return;
@@ -228,24 +248,32 @@ export function useFileTransfer(connection: DataConnection | null) {
             }
 
             if (Capacitor.isNativePlatform()) {
-              const reader = new FileReader();
-              reader.readAsDataURL(blob);
-              reader.onloadend = async () => {
-                try {
-                  const base64data = reader.result as string;
-                  const base64 = base64data.split(',')[1];
-                  
-                  await Filesystem.writeFile({
-                    path: currentMeta.name,
-                    data: base64,
-                    directory: Directory.Documents,
-                  });
-                  alert(`File saved to your Documents folder: ${currentMeta.name}`);
-                } catch (e: any) {
-                  console.error('Error saving file natively:', e);
-                  alert(`Failed to save file: ${e.message}`);
-                }
-              };
+              try {
+                const reader = new FileReader();
+                const base64Promise = new Promise<string>((resolve, reject) => {
+                  reader.onloadend = () => {
+                    try {
+                      const base64data = reader.result as string;
+                      resolve(base64data.split(',')[1]);
+                    } catch (err) {
+                      reject(err);
+                    }
+                  };
+                  reader.onerror = () => reject(reader.error);
+                });
+                reader.readAsDataURL(blob);
+                const base64 = await base64Promise;
+                
+                await Filesystem.writeFile({
+                  path: currentMeta.name,
+                  data: base64,
+                  directory: Directory.Documents,
+                });
+                setTransferResult({ status: 'success', message: `Saved to Documents folder`, fileName: currentMeta.name });
+              } catch (e: any) {
+                console.error('Error saving file natively:', e);
+                setTransferResult({ status: 'error', message: `Failed to save: ${e.message}`, fileName: currentMeta.name });
+              }
             } else {
               const url = URL.createObjectURL(blob);
               const a = document.createElement('a');
@@ -255,11 +283,11 @@ export function useFileTransfer(connection: DataConnection | null) {
               a.click();
               document.body.removeChild(a);
               URL.revokeObjectURL(url);
+              setTransferResult({ status: 'success', message: 'File downloaded!', fileName: currentMeta.name });
             }
             
-            // Reset
+            // Reset receive buffer
             receiveBuffer.current = [];
-            setMetadata(null);
           }
         }
       }
@@ -271,5 +299,5 @@ export function useFileTransfer(connection: DataConnection | null) {
     };
   }, [connection]);
 
-  return { sendFile, progress, isSending, isReceiving, metadata };
+  return { sendFile, progress, isSending, isReceiving, metadata, transferResult, resetTransfer };
 }
