@@ -75,10 +75,39 @@ export function usePeer() {
     // Set debug levels dynamically (2 for dev, 0 for production to remove logs)
     const debugLevel = import.meta.env.DEV ? 2 : 0;
 
+    // ICE servers: STUN for NAT traversal + TURN relay fallback for restrictive networks
+    const iceConfig = {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun.relay.metered.ca:80' },
+        {
+          urls: 'turn:global.relay.metered.ca:80',
+          username: 'e7e5c05e9b29f4a72c34bbcb',
+          credential: 'qMPKCLi3+sNFKT6f',
+        },
+        {
+          urls: 'turn:global.relay.metered.ca:80?transport=tcp',
+          username: 'e7e5c05e9b29f4a72c34bbcb',
+          credential: 'qMPKCLi3+sNFKT6f',
+        },
+        {
+          urls: 'turn:global.relay.metered.ca:443',
+          username: 'e7e5c05e9b29f4a72c34bbcb',
+          credential: 'qMPKCLi3+sNFKT6f',
+        },
+        {
+          urls: 'turns:global.relay.metered.ca:443?transport=tcp',
+          username: 'e7e5c05e9b29f4a72c34bbcb',
+          credential: 'qMPKCLi3+sNFKT6f',
+        },
+      ],
+    };
+
     // We prefix the ID to avoid random collisions, if no ID is passed we don't force a specific ID.
+    const peerOptions = { debug: debugLevel, config: iceConfig };
     const peer = id 
-      ? new Peer(`nexbeam-${id}`, { debug: debugLevel }) 
-      : new Peer({ debug: debugLevel });
+      ? new Peer(`nexbeam-${id}`, peerOptions) 
+      : new Peer(peerOptions);
 
     // Timeout: if signaling server never responds, transition to error
     // so the user can go back instead of being stuck forever.
