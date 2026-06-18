@@ -55,6 +55,60 @@ export function useFileTransfer(connection: DataConnection | null) {
     setMetadataState(meta);
   };
 
+  // Screen Wake Lock API to prevent the device from sleeping during transfer
+  const wakeLockRef = useRef<any>(null);
+
+  const requestWakeLock = useCallback(async () => {
+    if ('wakeLock' in navigator) {
+      try {
+        if (!wakeLockRef.current) {
+          wakeLockRef.current = await navigator.wakeLock.request('screen');
+          console.log('Screen Wake Lock acquired.');
+        }
+      } catch (err) {
+        console.warn('Failed to acquire Screen Wake Lock:', err);
+      }
+    }
+  }, []);
+
+  const releaseWakeLock = useCallback(async () => {
+    if (wakeLockRef.current) {
+      try {
+        await wakeLockRef.current.release();
+        wakeLockRef.current = null;
+        console.log('Screen Wake Lock released.');
+      } catch (err) {
+        console.warn('Failed to release Screen Wake Lock:', err);
+      }
+    }
+  }, []);
+
+  // Request wake lock when transfer starts, release when it finishes or fails
+  useEffect(() => {
+    if (isSending || isReceiving) {
+      requestWakeLock();
+    } else {
+      releaseWakeLock();
+    }
+    return () => {
+      releaseWakeLock();
+    };
+  }, [isSending, isReceiving, requestWakeLock, releaseWakeLock]);
+
+  // Re-acquire wake lock if returning to foreground while transfer is active
+  useEffect(() => {
+    const handleVisibilityChange = async () => {
+      if (document.visibilityState === 'visible' && (isSending || isReceiving)) {
+        await requestWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isSending, isReceiving, requestWakeLock]);
+
+
   // Receiving state
   const receiveBuffer = useRef<ArrayBuffer[]>([]);
   const receivedBytes = useRef(0);

@@ -1,5 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import Peer, { type DataConnection } from 'peerjs';
+import { Capacitor } from '@capacitor/core';
+import { App } from '@capacitor/app';
+
 
 const SIGNALING_TIMEOUT_MS = 15_000; // 15 seconds to connect to signaling server
 
@@ -139,16 +142,47 @@ export function usePeer() {
       signalingResolved = true;
       clearTimeout(signalingTimeout);
       console.error('PeerJS Error:', err);
-      setError(err.message);
-      setStatus('error');
+      
+      if (err.type === 'peer-unavailable') {
+        setError('The code entered is invalid or the other device is not online.');
+        setStatus('error');
+      } else if (err.type === 'webrtc') {
+        // WebRTC negotiation errors are handled locally by connectToPeer retries
+        console.warn('WebRTC negotiation error occurred during peer setup:', err);
+      } else if (['network', 'socket-error', 'socket-closed'].includes(err.type)) {
+        console.warn('Signaling server network error. Attempting background reconnect...');
+        setTimeout(() => {
+          if (peerRef.current && peerRef.current.disconnected && !peerRef.current.destroyed) {
+            peerRef.current.reconnect();
+          }
+        }, 3000);
+      } else {
+        setError(err.message);
+        setStatus('error');
+      }
     });
 
     peer.on('disconnected', () => {
       signalingResolved = true;
       clearTimeout(signalingTimeout);
-      setStatus('disconnected');
-      setConnection(null);
-      setPendingConnection(null);
+      console.log('Peer disconnected from signaling server.');
+      
+      // Do NOT destroy the connection if we are already connected to a peer.
+      // The WebRTC data channel persists independently of the signaling server.
+      setStatus((prev) => {
+        if (prev === 'connected' || prev === 'waiting_approval') {
+          return prev;
+        }
+        return 'disconnected';
+      });
+
+      // Auto-reconnect to signaling server in background
+      setTimeout(() => {
+        if (peerRef.current && peerRef.current.disconnected && !peerRef.current.destroyed) {
+          console.log('Attempting background reconnection to signaling server...');
+          peerRef.current.reconnect();
+        }
+      }, 3000);
     });
 
     peerRef.current = peer;
@@ -156,33 +190,69 @@ export function usePeer() {
 
   const connectToPeer = useCallback((targetId: string) => {
     if (!peerRef.current) return;
-    setStatus('connecting');
-    setError(null);
     
-    const conn = peerRef.current.connect(`nexbeam-${targetId}`, {
-      reliable: true,
-    });
-    
-    // 10 second connection handshake timeout
-    const timeoutId = setTimeout(() => {
-      if (conn && !conn.open) {
-        console.warn('Connection handshake timed out.');
-        conn.close();
-        setError('Connection attempt timed out. Please check the code and try again.');
-        setStatus('error');
+    let attempts = 0;
+    const maxAttempts = 3;
+    let timeoutId: any = null;
+
+    const attemptConnect = () => {
+      if (!peerRef.current || peerRef.current.destroyed) return;
+
+      // If peer is disconnected from signaling server, attempt reconnection first
+      if (peerRef.current.disconnected) {
+        console.log('Peer is disconnected from signaling server, reconnecting...');
+        peerRef.current.reconnect();
       }
-    }, 10000);
 
-    conn.on('open', () => {
-      clearTimeout(timeoutId);
-    });
+      attempts++;
+      console.log(`Connecting to peer: nexbeam-${targetId} (Attempt ${attempts}/${maxAttempts})`);
+      setStatus('connecting');
+      setError(null);
 
-    conn.on('error', () => {
-      clearTimeout(timeoutId);
-    });
+      const conn = peerRef.current.connect(`nexbeam-${targetId}`, {
+        reliable: true,
+      });
 
-    setupConnection(conn);
+
+      // 15 second connection handshake timeout (longer to allow for ICE candidate gathering/TURN)
+      timeoutId = setTimeout(() => {
+        if (conn && !conn.open) {
+          console.warn(`Connection handshake attempt ${attempts} timed out.`);
+          conn.close();
+          
+          if (attempts < maxAttempts) {
+            console.log(`Retrying connection in 2 seconds...`);
+            setTimeout(attemptConnect, 2000);
+          } else {
+            setError('Connection attempt timed out. Please check the code and try again.');
+            setStatus('error');
+          }
+        }
+      }, 15000);
+
+      conn.on('open', () => {
+        clearTimeout(timeoutId);
+        console.log('Connection established successfully on attempt', attempts);
+        setupConnection(conn);
+      });
+
+      conn.on('error', (err) => {
+        clearTimeout(timeoutId);
+        console.error(`Connection attempt ${attempts} error:`, err);
+        
+        if (attempts < maxAttempts) {
+          console.log(`Retrying connection in 2 seconds...`);
+          setTimeout(attemptConnect, 2000);
+        } else {
+          setError(err.message || 'Negotiation of connection failed. Please try again.');
+          setStatus('error');
+        }
+      });
+    };
+
+    attemptConnect();
   }, [setupConnection]);
+
 
   const disconnect = useCallback(() => {
     if (peerRef.current) {
@@ -195,6 +265,27 @@ export function usePeer() {
     setStatus('disconnected');
   }, []);
 
+  // Reconnect to signaling server when app comes back to foreground on native platforms
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    const handleStateChange = (state: { isActive: boolean }) => {
+      if (state.isActive) {
+        console.log('App returned to foreground, checking signaling connection...');
+        if (peerRef.current && peerRef.current.disconnected && !peerRef.current.destroyed) {
+          console.log('Peer is disconnected, reconnecting to signaling server...');
+          peerRef.current.reconnect();
+        }
+      }
+    };
+
+    const listenerPromise = App.addListener('appStateChange', handleStateChange);
+
+    return () => {
+      listenerPromise.then(l => l.remove());
+    };
+  }, []);
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {
@@ -203,6 +294,7 @@ export function usePeer() {
       }
     };
   }, []);
+
 
   return { 
     peerId, 
