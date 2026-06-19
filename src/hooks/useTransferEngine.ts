@@ -87,14 +87,40 @@ export function useTransferEngine(connection: DataConnection | null) {
       onProgress: (prog: TransferProgress) => {
         setProgress(prog);
       },
-      onSuccess: (message: string, fileName: string) => {
+      onSuccess: (result: Blob | string, fileName: string) => {
         setIsSending(false);
         setIsReceiving(false);
-        setTransferResult({
-          status: 'success',
-          message,
-          fileName,
-        });
+        if (typeof result === 'string') {
+          setTransferResult({
+            status: 'success',
+            message: 'Saved natively to Documents',
+            fileName,
+          });
+        } else {
+          try {
+            const url = URL.createObjectURL(result);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = fileName;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+
+            setTransferResult({
+              status: 'success',
+              message: 'Downloaded file successfully',
+              fileName,
+            });
+          } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            setTransferResult({
+              status: 'error',
+              message: `Failed to save file: ${msg}`,
+              fileName,
+            });
+          }
+        }
       },
       onError: (message: string) => {
         setIsSending(false);

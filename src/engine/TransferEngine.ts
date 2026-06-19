@@ -11,7 +11,7 @@ import type { ResumptionState } from './ResumptionManager';
 
 export interface TransferEngineDelegate {
   onProgress: (progress: { progress: number; bytesTransferred: number; totalBytes: number; speed: number }) => void;
-  onSuccess: (message: string, fileName: string) => void;
+  onSuccess: (result: Blob | string, fileName: string) => void;
   onError: (message: string) => void;
   sendControlMessage: (msg: ControlMessage) => void;
   sendBinaryChunk: (data: Uint8Array) => void;
@@ -189,7 +189,7 @@ export class TransferEngine {
           );
 
           this.delegate.onSuccess(
-            typeof result === 'string' ? 'Saved natively' : 'Downloaded file',
+            result,
             this.sessionState.fileName
           );
 
