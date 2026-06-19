@@ -3,7 +3,6 @@ import { DeviceList } from '../components/DeviceList';
 import type { LocalDevice } from '../components/DeviceList';
 
 interface IdleScreenProps {
-  isNative: boolean;
   localDevices: LocalDevice[];
   discoveryError: string | null;
   onSendMode: () => void;
@@ -12,7 +11,6 @@ interface IdleScreenProps {
 }
 
 export function IdleScreen({
-  isNative,
   localDevices,
   discoveryError,
   onSendMode,
@@ -43,13 +41,11 @@ export function IdleScreen({
         </button>
       </div>
 
-      {isNative && (
-        <DeviceList 
-          localDevices={localDevices}
-          discoveryError={discoveryError}
-          onConnect={onLocalConnect}
-        />
-      )}
+      <DeviceList 
+        localDevices={localDevices}
+        discoveryError={discoveryError}
+        onConnect={onLocalConnect}
+      />
     </div>
   );
 }

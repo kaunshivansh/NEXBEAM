@@ -4,7 +4,6 @@ import { SendScreen } from './screens/SendScreen';
 import { ReceiveScreen } from './screens/ReceiveScreen';
 import { ErrorScreen } from './screens/ErrorScreen';
 import { Send, ArrowLeft } from 'lucide-react';
-import { Capacitor } from '@capacitor/core';
 
 export default function App() {
   const {
@@ -31,7 +30,6 @@ export default function App() {
     setValidationError
   } = useAppFlow();
 
-  const isNative = Capacitor.isNativePlatform();
   const isErrorState = error || ((status === 'disconnected' || status === 'error') && mode !== 'idle');
 
   return (
@@ -70,7 +68,6 @@ export default function App() {
             />
           ) : mode === 'idle' ? (
             <IdleScreen 
-              isNative={isNative}
               localDevices={discovery.localDevices}
               discoveryError={discovery.discoveryError}
               onSendMode={handleSendMode}
