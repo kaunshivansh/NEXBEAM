@@ -1,5 +1,25 @@
 import { ResumptionManager, type ResumptionState } from './ResumptionManager';
 
+// Per-session debounce state to avoid IndexedDB sync on every chunk
+const pendingSaves = new Map<string, ReturnType<typeof setTimeout>>();
+const stateCache = new Map<string, ResumptionState>();
+
+function schedulePersist(sessionId: string): void {
+  const existing = pendingSaves.get(sessionId);
+  if (existing) clearTimeout(existing);
+  pendingSaves.set(sessionId, setTimeout(async () => {
+    pendingSaves.delete(sessionId);
+    const cached = stateCache.get(sessionId);
+    if (cached) {
+      try {
+        await ResumptionManager.saveSessionState(cached);
+      } catch {
+        // Best-effort persistence
+      }
+    }
+  }, 200));
+}
+
 export class SessionManager {
   static async startNewSession(
     fileName: string,
@@ -57,8 +77,14 @@ export class SessionManager {
   }
 
   static async markChunkCompleted(sessionId: string, chunkIndex: number): Promise<void> {
-    const state = await ResumptionManager.loadSessionState(sessionId);
-    if (!state) return;
+    // Update in-memory cache synchronously
+    let state = stateCache.get(sessionId);
+    if (!state) {
+      const loaded = await ResumptionManager.loadSessionState(sessionId);
+      if (!loaded) return;
+      stateCache.set(sessionId, loaded);
+      state = loaded;
+    }
 
     if (chunkIndex >= 0 && chunkIndex < state.completedChunks.length && !state.completedChunks[chunkIndex]) {
       state.completedChunks[chunkIndex] = true;
@@ -67,7 +93,22 @@ export class SessionManager {
       } else {
         state.completedCount++;
       }
-      await ResumptionManager.saveSessionState(state);
+    }
+
+    // Schedule a debounced IndexedDB write
+    schedulePersist(sessionId);
+  }
+
+  // Force an immediate flush of the pending save (e.g. on transfer complete)
+  static async flushPendingSave(sessionId: string): Promise<void> {
+    const existing = pendingSaves.get(sessionId);
+    if (existing) {
+      clearTimeout(existing);
+      pendingSaves.delete(sessionId);
+    }
+    const cached = stateCache.get(sessionId);
+    if (cached) {
+      await ResumptionManager.saveSessionState(cached);
     }
   }
 

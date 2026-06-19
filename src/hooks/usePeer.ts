@@ -44,7 +44,7 @@ export function usePeer(username?: string) {
     const configureDataChannel = () => {
       const dc = (conn as unknown as { dataChannel?: RTCDataChannel }).dataChannel;
       if (dc) {
-        dc.bufferedAmountLowThreshold = 256 * 1024; // 256KB low-water threshold
+        dc.bufferedAmountLowThreshold = 512 * 1024; // 512KB low-water threshold
       }
     };
 
@@ -290,7 +290,7 @@ export function usePeer(username?: string) {
       conn.on('open', () => {
         const dc = (conn as unknown as { dataChannel?: RTCDataChannel }).dataChannel;
         if (dc) {
-          dc.bufferedAmountLowThreshold = 256 * 1024; // 256KB low-water threshold
+          dc.bufferedAmountLowThreshold = 512 * 1024; // 512KB low-water threshold
         }
         clearTimeout(handshakeTimeout);
         console.log('Connection established successfully on attempt', attempts);

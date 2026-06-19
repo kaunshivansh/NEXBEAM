@@ -7,7 +7,8 @@ import { ChunkScheduler } from './ChunkScheduler';
 import { TransferProtocol } from '../protocol/TransferProtocol';
 import type { SackPayload } from '../protocol/TransferProtocol';
 import type { ControlMessage, FileMetadataPayload } from '../protocol/MessageTypes';
-import { bytesToHex, computeSHA3, buildMerkleRoot } from '../crypto/Integrity';
+import { sha3_256 } from '@noble/hashes/sha3.js';
+import { bytesToHex, hexToBytes } from '../crypto/Integrity';
 
 export interface TransferEngineDelegate {
   onProgress: (progress: { progress: number; bytesTransferred: number; totalBytes: number; speed: number }) => void;
@@ -34,14 +35,28 @@ export class TransferEngine {
   private sessionState: ResumptionState | null = null;
   private scheduler = new ChunkScheduler();
   private file: File | null = null;
-  
+
   // Timing metrics for RTT and throughput
   private startTime = 0;
+  private initialCompletedCount = 0;
   private lastChunkTimes = new Map<number, number>();
 
   // SACK debouncing (coalescing)
   private sackScheduled = false;
   private sackTimeout: ReturnType<typeof setTimeout> | null = null;
+
+  // Background writes and throttled saves
+  private pendingWrites = new Set<Promise<unknown>>();
+  private lastStateSaveTime = 0;
+  private stateSaveTimeout: ReturnType<typeof setTimeout> | null = null;
+
+  // Continuous sliding-window send state (decoupled from SACK receipt)
+  private inFlight = new Set<number>();
+  private sendLoopRunning = false;
+  private nextUnsentIdx = 0;
+
+  // Periodic retry loop to recover lost chunks and SACKs on unreliable transport
+  private retryInterval: ReturnType<typeof setInterval> | null = null;
 
   constructor(isInitiator: boolean, delegate: TransferEngineDelegate) {
     this.isInitiator = isInitiator;
@@ -83,17 +98,16 @@ export class TransferEngine {
 
     if (msg.type === 'metadata') {
       const meta = msg as FileMetadataPayload;
-      
+
       // Get or resume existing session dynamically
       this.sessionState = await SessionManager.getOrResumeSession(
         meta.name,
         meta.size,
         meta.merkleRoot,
-        meta.chunkSize,
-        meta.merkleLeaves
+        meta.chunkSize
       );
 
-      // Validate resumed session metadata matches incoming metadata (Optimization 13)
+      // Validate resumed session metadata matches incoming metadata
       if (
         this.sessionState.merkleRoot !== meta.merkleRoot ||
         this.sessionState.chunkSize !== meta.chunkSize ||
@@ -104,14 +118,14 @@ export class TransferEngine {
           meta.name,
           meta.size,
           meta.merkleRoot,
-          meta.chunkSize,
-          meta.merkleLeaves
+          meta.chunkSize
         );
       }
-      
+
       this.finalized = false;
       this.startTime = Date.now();
-      
+      this.initialCompletedCount = this.sessionState.completedCount;
+
       this.delegate.onProgress({
         progress: SessionManager.getProgress(this.sessionState),
         bytesTransferred: Math.min(
@@ -122,10 +136,15 @@ export class TransferEngine {
         speed: 0
       });
 
-      // Check if file is already fully received (fixes the stuck screen bug!)
+      // Check if file is already fully received
       if (this.sessionState.completedCount === this.sessionState.completedChunks.length && !this.finalized) {
         this.finalized = true;
-        this.forceFlushSack(); // Force SACK acknowledgement immediately
+        this.stopRetryLoop();
+        this.forceFlushSack();
+        if (this.stateSaveTimeout) {
+          clearTimeout(this.stateSaveTimeout);
+          this.stateSaveTimeout = null;
+        }
         try {
           const result = await ChunkStore.finalizeFile(
             this.sessionState.sessionId,
@@ -153,6 +172,7 @@ export class TransferEngine {
 
       // Request missing chunks by sending the SACK bitmap back
       this.sendSack();
+      this.startRetryLoop();
     }
 
     else if (msg.type === 'sack') {
@@ -167,18 +187,21 @@ export class TransferEngine {
         this.scheduler.updateMetrics(rttSample, false);
       }
 
-      // Mark peer completed chunks based on SACK
+      // Remove stale in-flight entries
+      this.cleanStaleInFlight();
+
+      // Decode SACK bitset and update completed state
       const completed = this.sessionState.completedChunks;
-      for (let i = 0; i <= sack.cumulativeAck; i++) {
-        if (!completed[i]) {
-          completed[i] = true;
-          this.sessionState.completedCount++;
-        }
-      }
-      for (const idx of sack.sackList) {
-        if (!completed[idx]) {
-          completed[idx] = true;
-          this.sessionState.completedCount++;
+      const bitset = hexToBytes(sack.sackBitset);
+      for (let i = 0; i < completed.length; i++) {
+        const byteIdx = i >> 3;
+        const bitIdx = i & 7;
+        if (byteIdx < bitset.length && (bitset[byteIdx] & (1 << bitIdx))) {
+          this.inFlight.delete(i);
+          if (!completed[i]) {
+            completed[i] = true;
+            this.sessionState.completedCount++;
+          }
         }
       }
       await ResumptionManager.saveSessionState(this.sessionState);
@@ -186,25 +209,41 @@ export class TransferEngine {
       const completedCount = this.sessionState.completedCount;
       const bytesTransferred = completedCount * this.sessionState.chunkSize;
       const elapsed = (Date.now() - this.startTime) / 1000;
+      const newBytes = (completedCount - this.initialCompletedCount) * this.sessionState.chunkSize;
 
       this.delegate.onProgress({
         progress: SessionManager.getProgress(this.sessionState),
         bytesTransferred: Math.min(bytesTransferred, this.sessionState.fileSize),
         totalBytes: this.sessionState.fileSize,
-        speed: elapsed > 0 ? bytesTransferred / elapsed : 0
+        speed: elapsed > 0 ? newBytes / elapsed : 0
       });
 
-      // Transmit the next sliding window batch of chunks
-      await this.sendNextBatch();
+      // Check if all chunks are now acknowledged by the receiver
+      if (completedCount >= this.sessionState.completedChunks.length && !this.finalized) {
+        this.finalized = true;
+        this.stopRetryLoop();
+        this.delegate.onProgress({
+          progress: 100,
+          bytesTransferred: this.sessionState.fileSize,
+          totalBytes: this.sessionState.fileSize,
+          speed: elapsed > 0 ? newBytes / elapsed : 0
+        });
+        // Don't wait for the 'complete' message — sender knows transfer is done
+        return;
+      }
+
+      // Continuous send loop picks up available window slots automatically
+      this.runSendLoop();
     }
 
     else if (msg.type === 'complete') {
       if (!this.sessionState) return;
+      this.finalized = true;
+      this.stopRetryLoop();
       this.delegate.onSuccess('File sent successfully!', this.sessionState.fileName);
     }
 
     else if (msg.type === 'ping') {
-      // Keepalive ping no-op
       return;
     }
   }
@@ -219,69 +258,86 @@ export class TransferEngine {
       const chunkIndex = view.getUint32(0, false);
       const ciphertext = data.subarray(4);
 
-      // Decrypt chunk dynamically using AES-GCM
+      // Decrypt chunk using AES-GCM
       const decrypted = await AEAD.decryptChunk(this.decryptKey, chunkIndex, ciphertext);
 
-      // Verify block integrity using SHA3-256 (Merkle Leaf Validation - Optimization 8)
-      if (this.sessionState.merkleLeaves) {
-        const leafHash = bytesToHex(computeSHA3(decrypted));
-        const expectedLeaf = this.sessionState.merkleLeaves[chunkIndex];
-        if (expectedLeaf && leafHash !== expectedLeaf) {
-          this.delegate.onError(`Merkle leaf mismatch at chunk ${chunkIndex} — data integrity violation`);
-          return;
-        }
-      }
+      // Write chunk to IndexedDB/Native file cache asynchronously
+      const writePromise = ChunkStore.writeChunk(this.sessionState.sessionId, chunkIndex, decrypted);
 
-      // Write chunk to IndexedDB/Native file cache
-      await ChunkStore.writeChunk(this.sessionState.sessionId, chunkIndex, decrypted);
-      
-      // Update in-memory state so SACK can be generated correctly from it
+      // Update in-memory state so SACK can be generated correctly
       if (chunkIndex >= 0 && chunkIndex < this.sessionState.completedChunks.length && !this.sessionState.completedChunks[chunkIndex]) {
         this.sessionState.completedChunks[chunkIndex] = true;
         this.sessionState.completedCount++;
       }
-      await SessionManager.markChunkCompleted(this.sessionState.sessionId, chunkIndex);
+      const saveStatePromise = this.saveSessionStateThrottled();
+
+      const combinedPromise = Promise.all([writePromise, saveStatePromise]).then(() => {
+        this.pendingWrites.delete(combinedPromise);
+      }).catch(err => {
+        this.pendingWrites.delete(combinedPromise);
+        const msg = err instanceof Error ? err.message : String(err);
+        this.delegate.onError(`Storage write failed: ${msg}`);
+      });
+      this.pendingWrites.add(combinedPromise);
 
       const elapsed = (Date.now() - this.startTime) / 1000;
       const completedCount = this.sessionState.completedCount;
       const bytesTransferred = completedCount * this.sessionState.chunkSize;
-      
+      const newBytes = (completedCount - this.initialCompletedCount) * this.sessionState.chunkSize;
+
       this.delegate.onProgress({
         progress: SessionManager.getProgress(this.sessionState),
         bytesTransferred: Math.min(bytesTransferred, this.sessionState.fileSize),
         totalBytes: this.sessionState.fileSize,
-        speed: elapsed > 0 ? bytesTransferred / elapsed : 0
+        speed: elapsed > 0 ? newBytes / elapsed : 0
       });
 
-      // Send SACK acknowledgement back to sender (Optimization 6: debounced)
+      // Send SACK acknowledgement back to receiver (debounced)
       this.scheduleSack();
 
       // Check if file is fully received and not already finalized
       if (completedCount === this.sessionState.completedChunks.length && !this.finalized) {
         this.finalized = true;
-        this.forceFlushSack(); // Force final SACK immediately
-        try {
-          const result = await ChunkStore.finalizeFile(
-            this.sessionState.sessionId,
-            this.sessionState.completedChunks.length,
-            this.sessionState.fileName,
-            'application/octet-stream' // generic fallback
-          );
+        this.stopRetryLoop();
+        this.forceFlushSack();
 
-          this.delegate.onSuccess(
-            result,
-            this.sessionState.fileName
-          );
+        // Force final save of session state
+        if (this.stateSaveTimeout) {
+          clearTimeout(this.stateSaveTimeout);
+          this.stateSaveTimeout = null;
+        }
+        const finalSavePromise = ResumptionManager.saveSessionState(this.sessionState);
 
-          this.delegate.sendControlMessage({
-            type: 'complete',
-            sessionId: this.sessionState.sessionId
-          });
-        } catch (err: unknown) {
+        // Wait for all background writes and final save to complete before finalizing
+        const allWrites = Promise.all([finalSavePromise, ...Array.from(this.pendingWrites)]);
+        allWrites.then(async () => {
+          try {
+            const result = await ChunkStore.finalizeFile(
+              this.sessionState!.sessionId,
+              this.sessionState!.completedChunks.length,
+              this.sessionState!.fileName,
+              'application/octet-stream'
+            );
+
+            this.delegate.onSuccess(
+              result,
+              this.sessionState!.fileName
+            );
+
+            this.delegate.sendControlMessage({
+              type: 'complete',
+              sessionId: this.sessionState!.sessionId
+            });
+          } catch (err: unknown) {
+            this.finalized = false;
+            const msg = err instanceof Error ? err.message : String(err);
+            this.delegate.onError(`Failed to stitch file: ${msg}`);
+          }
+        }).catch((err: unknown) => {
           this.finalized = false;
           const msg = err instanceof Error ? err.message : String(err);
-          this.delegate.onError(`Failed to stitch file: ${msg}`);
-        }
+          this.delegate.onError(`Storage writes failed during finalization: ${msg}`);
+        });
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -300,41 +356,34 @@ export class TransferEngine {
 
     try {
       const chunkSize = this.scheduler.getChunkSize();
-      const totalChunks = Math.ceil(file.size / chunkSize);
-      
-      // Calculate Merkle tree leaves concurrently using a worker pool (concurrency 16)
-      const leaves: Uint8Array[] = new Array(totalChunks);
-      let leafIndex = 0;
 
-      const hashWorker = async () => {
-        while (true) {
-          const i = leafIndex++;
-          if (i >= totalChunks) break;
-          const slice = file.slice(i * chunkSize, (i + 1) * chunkSize);
-          const buf = new Uint8Array(await slice.arrayBuffer());
-          leaves[i] = computeSHA3(buf);
-        }
-      };
-
-      const workers = Array.from({ length: 16 }, () => hashWorker());
-      await Promise.all(workers);
-
-      const merkleLeaves = leaves.map(bytesToHex);
-      const merkleRoot = bytesToHex(buildMerkleRoot(leaves));
+      // Single-pass streaming SHA3-256 of the entire file
+      const hash = sha3_256.create();
+      const streamChunk = 1024 * 1024;
+      let offset = 0;
+      while (offset < file.size) {
+        const slice = file.slice(offset, Math.min(offset + streamChunk, file.size));
+        const buf = new Uint8Array(await slice.arrayBuffer());
+        hash.update(buf);
+        offset += streamChunk;
+      }
+      const merkleRoot = bytesToHex(hash.digest());
 
       // Get or resume existing session
       this.sessionState = await SessionManager.getOrResumeSession(
         file.name,
         file.size,
         merkleRoot,
-        chunkSize,
-        merkleLeaves
+        chunkSize
       );
       this.finalized = false;
 
       this.startTime = Date.now();
+      this.initialCompletedCount = this.sessionState.completedCount;
+      this.nextUnsentIdx = 0;
+      this.inFlight.clear();
 
-      // Send metadata descriptor frame
+      // Send metadata descriptor frame (without per-chunk Merkle leaves)
       const meta: FileMetadataPayload = {
         type: 'metadata',
         sessionId: this.sessionState.sessionId,
@@ -343,10 +392,13 @@ export class TransferEngine {
         fileType: file.type,
         chunkSize,
         merkleRoot,
-        merkleLeaves
       };
 
       this.delegate.sendControlMessage(meta);
+
+      // Start periodic retry loop and continuous sliding-window send loop
+      this.startRetryLoop();
+      this.runSendLoop();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       this.delegate.onError(`File hashing failed: ${msg}`);
@@ -360,7 +412,7 @@ export class TransferEngine {
       type: 'sack',
       sessionId: this.sessionState.sessionId,
       cumulativeAck: sack.cumulativeAck,
-      sackList: sack.sackList
+      sackBitset: sack.sackBitset
     });
   }
 
@@ -371,7 +423,7 @@ export class TransferEngine {
       this.sackScheduled = false;
       this.sackTimeout = null;
       this.sendSack();
-    }, 8);
+    }, 2);
   }
 
   private forceFlushSack(): void {
@@ -383,68 +435,157 @@ export class TransferEngine {
     this.sendSack();
   }
 
+  // Periodic retry loop — recovers from lost chunks/SACKs on unreliable transport.
+  // Without this, dropped packets cause a permanent deadlock where the sender
+  // thinks chunks are in-flight and the receiver has no way to re-request them.
+  private startRetryLoop(): void {
+    if (this.retryInterval) return;
+    this.retryInterval = setInterval(() => {
+      if (this.finalized || !this.sessionState) {
+        this.stopRetryLoop();
+        return;
+      }
+
+      if (this.file) {
+        // Sender: clean stale in-flight entries and restart send loop to retransmit
+        this.cleanStaleInFlight();
+        this.runSendLoop();
+      } else {
+        // Receiver: re-send SACK so sender knows what's still missing
+        this.sendSack();
+      }
+    }, 500);
+  }
+
+  private stopRetryLoop(): void {
+    if (this.retryInterval) {
+      clearInterval(this.retryInterval);
+      this.retryInterval = null;
+    }
+  }
+
+  private cleanStaleInFlight(): void {
+    const now = Date.now();
+    const rttEstimate = this.scheduler['rtt'] || 100;
+    const staleThreshold = Math.max(500, rttEstimate * 3);
+    for (const [idx, sentTime] of this.lastChunkTimes) {
+      if (this.inFlight.has(idx) && now - sentTime > staleThreshold) {
+        this.inFlight.delete(idx);
+      }
+    }
+  }
+
+  private async saveSessionStateThrottled(): Promise<void> {
+    if (!this.sessionState) return;
+
+    const now = Date.now();
+    const delay = Math.max(0, 250 - (now - this.lastStateSaveTime));
+
+    if (delay === 0) {
+      this.lastStateSaveTime = now;
+      if (this.stateSaveTimeout) {
+        clearTimeout(this.stateSaveTimeout);
+        this.stateSaveTimeout = null;
+      }
+      await ResumptionManager.saveSessionState(this.sessionState);
+    } else if (!this.stateSaveTimeout) {
+      this.stateSaveTimeout = setTimeout(async () => {
+        this.lastStateSaveTime = Date.now();
+        this.stateSaveTimeout = null;
+        if (this.sessionState) {
+          await ResumptionManager.saveSessionState(this.sessionState);
+        }
+      }, delay);
+    }
+  }
+
   private async drainIfNeeded(): Promise<void> {
     if (!this.delegate.getConnection) return;
     const conn = this.delegate.getConnection();
     if (!conn) return;
     const dc = (conn as unknown as { dataChannel?: RTCDataChannel }).dataChannel;
     if (!dc) return;
-    const HIGH_WATER = 4 * 1024 * 1024; // 4MB high-water mark
-    if (dc.bufferedAmount > HIGH_WATER) {
-      await new Promise<void>(resolve => {
-        const onLow = () => {
-          dc.removeEventListener('bufferedamountlow', onLow);
-          resolve();
-        };
-        dc.addEventListener('bufferedamountlow', onLow);
-      });
+    const HIGH_WATER = 2 * 1024 * 1024; // 2MB high-water mark (was 16MB — reduces burst-pause swing)
+    while (dc.bufferedAmount > HIGH_WATER) {
+      await new Promise(r => setTimeout(r, 5));
     }
   }
 
-  private async sendNextBatch(): Promise<void> {
-    if (!this.encryptKey || !this.sessionState || !this.file) return;
+  // Continuous send loop — runs in background, keeps the pipe full up to cwnd
+  // without waiting for SACK receipts.
+  private async runSendLoop(): Promise<void> {
+    if (this.sendLoopRunning || this.finalized) return;
+    this.sendLoopRunning = true;
 
-    const { completedChunks, chunkSize, fileSize } = this.sessionState;
-    const windowSize = this.scheduler.getWindowSize();
-    const totalChunks = completedChunks.length;
-
-    // Get the SACK status of the receiver (we map out-of-order chunks received)
-    const sack = TransferProtocol.generateSack(completedChunks);
-
-    // Compute the next set of chunk indexes to send using sliding window
-    const sequence = TransferProtocol.getNextChunkSequence(
-      sack.cumulativeAck,
-      sack.sackList,
-      totalChunks,
-      windowSize,
-      completedChunks
-    );
-
-    if (sequence.length === 0) return;
-
-    // Fan out reads + encrypts concurrently (Optimization 2)
-    const encryptedChunks = await Promise.all(
-      sequence.map(async (idx) => {
-        const start = idx * chunkSize;
-        const end = Math.min(start + chunkSize, fileSize);
-        const slice = this.file!.slice(start, end);
-        const arrayBuffer = await slice.arrayBuffer();
-        const encrypted = await AEAD.encryptChunk(this.encryptKey!, idx, new Uint8Array(arrayBuffer));
-        
-        // Data format: [4 bytes chunkIndex] + [IV/AES-GCM encrypted payload]
-        const data = new Uint8Array(4 + encrypted.byteLength);
-        const view = new DataView(data.buffer);
-        view.setUint32(0, idx, false); // big-endian
-        data.set(encrypted, 4);
-
-        this.lastChunkTimes.set(idx, Date.now());
-        return data;
-      })
-    );
-
-    for (const frame of encryptedChunks) {
-      await this.drainIfNeeded();
-      this.delegate.sendBinaryChunk(frame);
+    try {
+      const windowSize = this.scheduler.getWindowSize();
+      const maxConcurrent = Math.min(windowSize, 64);
+      const workers = Array.from({ length: maxConcurrent }, () => this.sendWorker());
+      await Promise.all(workers);
+    } finally {
+      this.sendLoopRunning = false;
     }
+  }
+
+  // Each worker continuously grabs the next unsent chunk, encrypts it,
+  // and pushes it onto the wire — no RTT wait between batches.
+  private async sendWorker(): Promise<void> {
+    while (!this.finalized && this.sessionState && this.file) {
+      // Wait for congestion window to have capacity
+      const cwnd = this.scheduler.getWindowSize();
+      while (this.inFlight.size >= cwnd) {
+        if (this.finalized) return;
+        await new Promise(r => setTimeout(r, 1));
+      }
+
+      // Atomically grab the next chunk to send (handles hole-filling)
+      const taskIdx = this.claimNextChunk();
+      if (taskIdx === -1) return;
+      if (this.finalized) return;
+
+      const start = taskIdx * this.sessionState.chunkSize;
+      const end = Math.min(start + this.sessionState.chunkSize, this.sessionState.fileSize);
+      const slice = this.file!.slice(start, end);
+      const arrayBuffer = await slice.arrayBuffer();
+      const encrypted = await AEAD.encryptChunk(this.encryptKey!, taskIdx, new Uint8Array(arrayBuffer));
+
+      const data = new Uint8Array(4 + encrypted.byteLength);
+      const view = new DataView(data.buffer);
+      view.setUint32(0, taskIdx, false);
+      data.set(encrypted, 4);
+
+      this.lastChunkTimes.set(taskIdx, Date.now());
+
+      await this.drainIfNeeded();
+      this.delegate.sendBinaryChunk(data);
+    }
+  }
+
+  // Claim the lowest-indexed unsent, un-inflight chunk.
+  // Returns -1 if nothing remains to send.
+  private claimNextChunk(): number {
+    if (!this.sessionState) return -1;
+    const completed = this.sessionState.completedChunks;
+
+    // Scan forward from last sent position (fast path: monotonic order)
+    while (this.nextUnsentIdx < completed.length) {
+      const idx = this.nextUnsentIdx++;
+      if (!completed[idx] && !this.inFlight.has(idx)) {
+        this.inFlight.add(idx);
+        return idx;
+      }
+    }
+
+    // No forward progress possible; check for holes behind the counter
+    // (retransmit missing chunks after loss)
+    for (let i = 0; i < completed.length; i++) {
+      if (!completed[i] && !this.inFlight.has(i)) {
+        this.nextUnsentIdx = i + 1;
+        this.inFlight.add(i);
+        return i;
+      }
+    }
+
+    return -1;
   }
 }

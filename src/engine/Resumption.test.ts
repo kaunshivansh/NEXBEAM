@@ -9,37 +9,25 @@ describe('Resumption & SACK Protocol', () => {
   });
 
   describe('Selective Repeat ARQ (SACK)', () => {
-    it('should generate correct cumulativeAck and sackList for out-of-order received chunks', () => {
+    it('should generate correct cumulativeAck and sackBitset for out-of-order received chunks', () => {
       // Index:      0     1      2      3     4
       const bitmap = [true, true, false, true, false];
-      
+
       const sack = TransferProtocol.generateSack(bitmap);
-      
+
       expect(sack.cumulativeAck).toBe(1); // 0 and 1 are continuous
-      expect(sack.sackList).toEqual([3]); // 3 is received out-of-order
-    });
 
-    it('should determine the correct next sequence of chunks to transmit based on window size', () => {
-      const cumulativeAck = 1;
-      const sackList = [3];
-      const totalChunks = 6;
-      const windowSize = 3;
-      const completed = [true, true, false, true, false, false];
-
-      const sequence = TransferProtocol.getNextChunkSequence(
-        cumulativeAck,
-        sackList,
-        totalChunks,
-        windowSize,
-        completed
-      );
-
-      // Expected missing chunks within window size 3:
-      // index 2 (missing)
-      // index 4 (missing)
-      // index 5 (missing)
-      // (index 3 is already received/SACKed, so it should be skipped)
-      expect(sequence).toEqual([2, 4, 5]);
+      // Decode the bitset: bit i set means chunk i is received
+      for (let i = 0; i < bitmap.length; i++) {
+        const byteIdx = i >> 3;
+        const bitIdx = i & 7;
+        // We need the hex-encoded bitset, convert back to bytes
+        const hex = sack.sackBitset;
+        // Each hex char is 4 bits, 2 chars per byte
+        const byteVal = parseInt(hex.slice(byteIdx * 2, byteIdx * 2 + 2), 16);
+        const isSet = !isNaN(byteVal) && !!(byteVal & (1 << bitIdx));
+        expect(isSet).toBe(bitmap[i]);
+      }
     });
   });
 
@@ -77,6 +65,9 @@ describe('Resumption & SACK Protocol', () => {
       await SessionManager.markChunkCompleted(sessionId, 0);
       await SessionManager.markChunkCompleted(sessionId, 1);
       await SessionManager.markChunkCompleted(sessionId, 4);
+
+      // Flush pending debounced saves so the resumed state is consistent
+      await SessionManager.flushPendingSave(sessionId);
 
       // 3. Request the session again simulating reconnect/resumption
       const resumedState = await SessionManager.getOrResumeSession(

@@ -1,16 +1,21 @@
 export class ChunkScheduler {
-  private currentChunkSize = 256 * 1024; // Start at 256KB for performance
-  private cwnd = 16;                     // Aggressive initial window for LAN
-  private ssthresh = 64;                 // Higher ssthresh before CA kicks in
-  private maxCwnd = 128;                 // Hard cap to prevent runaway
+  private currentChunkSize = 64 * 1024; // 64KB initial — safe for all browsers (WebRTC DataChannel limit)
+  private cwnd = 32;                     // Larger initial window
+  private ssthresh = 128;                // Higher threshold before CA
+  private maxCwnd = 256;                 // Cap for fast LAN
   
   private rtt = 100; // default 100ms
   private lossCount = 0;
   private successCount = 0;
+  private lanDetected = false;
 
-  // Track dynamic network state
   updateMetrics(rttSample: number, lossDetected: boolean): void {
     this.rtt = 0.9 * this.rtt + 0.1 * rttSample; // smoothed RTT
+
+    // Mark as LAN once we see sub-10ms RTT
+    if (rttSample > 0 && rttSample < 10) {
+      this.lanDetected = true;
+    }
 
     const isCongested = lossDetected || rttSample > 500;
 
@@ -22,15 +27,16 @@ export class ChunkScheduler {
       this.ssthresh = Math.max(2, Math.floor(this.cwnd / 2));
       this.cwnd = this.ssthresh;
 
-      // Shrink chunk size to maintain reliability in poor conditions (min 128KB)
-      this.currentChunkSize = Math.max(128 * 1024, this.currentChunkSize / 2);
+      // Shrink chunk size to maintain reliability (min 64KB)
+      this.currentChunkSize = Math.max(64 * 1024, Math.floor(this.currentChunkSize / 2));
+      this.lanDetected = false;
     } else {
       this.successCount++;
       
       // Additive Increase
       if (this.cwnd < this.ssthresh) {
         // Slow start: grow exponentially
-        this.cwnd++;
+        this.cwnd = Math.min(this.maxCwnd, this.cwnd + 2);
       } else {
         // Congestion avoidance: grow linearly
         if (this.successCount >= this.cwnd) {
@@ -40,16 +46,16 @@ export class ChunkScheduler {
       }
       this.cwnd = Math.min(this.maxCwnd, this.cwnd);
 
-      // If RTT is low, increase chunk size to reduce frame overhead
-      if (this.rtt < 50 && this.successCount > this.cwnd) {
+      // Aggressively increase chunk size on LAN to reduce per-frame overhead
+      if (this.lanDetected) {
+        this.currentChunkSize = Math.min(2 * 1024 * 1024, this.currentChunkSize * 2);
+      } else if (this.rtt < 50 && this.successCount > 4) {
         this.currentChunkSize = Math.min(1024 * 1024, this.currentChunkSize * 2);
       } else if (this.rtt > 150) {
         // High RTT, drop chunk size to prevent blocking WebRTC channel
-        this.currentChunkSize = Math.max(128 * 1024, this.currentChunkSize / 2);
+        this.currentChunkSize = Math.max(64 * 1024, Math.floor(this.currentChunkSize / 2));
       }
     }
-
-    console.log(`Scheduler stats: cwnd=${this.cwnd}, chunk=${this.currentChunkSize / 1024}KB, rtt=${Math.round(this.rtt)}ms`);
   }
 
   getChunkSize(): number {
