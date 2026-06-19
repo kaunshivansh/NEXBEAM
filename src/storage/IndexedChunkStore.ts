@@ -19,7 +19,17 @@ export class IndexedChunkStore {
       };
 
       request.onsuccess = (event: Event) => {
-        resolve((event.target as IDBOpenDBRequest).result);
+        const db = (event.target as IDBOpenDBRequest).result;
+        db.onversionchange = () => {
+          db.close();
+          this.dbPromise = null;
+          console.warn('IndexedChunkStore database connection closed due to version change.');
+        };
+        resolve(db);
+      };
+
+      request.onblocked = () => {
+        console.warn('IndexedChunkStore database upgrade blocked. Please close other tabs and reload.');
       };
 
       request.onerror = (event: Event) => {

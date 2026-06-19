@@ -61,7 +61,16 @@ export class SessionStore {
         store.createIndex('matching_idx', ['fileName', 'fileSize', 'fileHash'], { unique: false });
       };
       req.onsuccess = () => {
-        resolve(req.result);
+        const db = req.result;
+        db.onversionchange = () => {
+          db.close();
+          this.dbPromise = null;
+          console.warn('SessionStore database connection closed due to version change.');
+        };
+        resolve(db);
+      };
+      req.onblocked = () => {
+        console.warn('SessionStore database upgrade blocked. Please close other tabs and reload.');
       };
       req.onerror = () => {
         this.dbPromise = null;
