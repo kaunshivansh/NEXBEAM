@@ -53,7 +53,7 @@ export function useAppFlow() {
   // Sync mode state with state machine value changes
   useEffect(() => {
     const val = machineState.value as TransferState;
-    if (val === 'idle' || val === 'discovering' || val === 'disconnected') {
+    if (val === 'idle' || val === 'discovering') {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setMode('idle');
     }

@@ -21,6 +21,7 @@ export const transferMachine = createMachine({
         START_SEND: 'pairing',
         START_RECEIVE: 'pairing',
         START_DISCOVER: 'discovering',
+        CONNECTION_ESTABLISHED: 'connected',
       }
     },
     discovering: {
@@ -32,6 +33,7 @@ export const transferMachine = createMachine({
     pairing: {
       on: {
         CONNECT: 'connecting',
+        CONNECTION_ESTABLISHED: 'connected',
         CANCEL: 'idle'
       }
     },
