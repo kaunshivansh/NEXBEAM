@@ -153,6 +153,14 @@ export class TransferEngine {
             'application/octet-stream'
           );
 
+          // Clean up session state and chunk caches
+          try {
+            await ResumptionManager.deleteSessionState(this.sessionState.sessionId);
+            await ChunkStore.clearSession(this.sessionState.sessionId, this.sessionState.completedChunks.length);
+          } catch (cleanupErr) {
+            console.error('Failed to clean up session:', cleanupErr);
+          }
+
           this.delegate.onSuccess(
             result,
             this.sessionState.fileName
@@ -240,6 +248,15 @@ export class TransferEngine {
       if (!this.sessionState) return;
       this.finalized = true;
       this.stopRetryLoop();
+
+      // Clean up session state and chunk caches on sender side
+      try {
+        await ResumptionManager.deleteSessionState(this.sessionState.sessionId);
+        await ChunkStore.clearSession(this.sessionState.sessionId, this.sessionState.completedChunks.length);
+      } catch (cleanupErr) {
+        console.error('Failed to clean up session:', cleanupErr);
+      }
+
       this.delegate.onSuccess('File sent successfully!', this.sessionState.fileName);
     }
 
@@ -318,6 +335,14 @@ export class TransferEngine {
               this.sessionState!.fileName,
               'application/octet-stream'
             );
+
+            // Clean up session state and chunk caches
+            try {
+              await ResumptionManager.deleteSessionState(this.sessionState!.sessionId);
+              await ChunkStore.clearSession(this.sessionState!.sessionId, this.sessionState!.completedChunks.length);
+            } catch (cleanupErr) {
+              console.error('Failed to clean up session:', cleanupErr);
+            }
 
             this.delegate.onSuccess(
               result,

@@ -1,13 +1,13 @@
 export class IndexedChunkStore {
   private static DB_NAME = 'nexbeam_chunk_store';
   private static STORE_NAME = 'chunks';
-  private static dbInstance: IDBDatabase | null = null;
+  private static dbPromise: Promise<IDBDatabase> | null = null;
 
   private static openDB(): Promise<IDBDatabase> {
-    if (this.dbInstance) {
-      return Promise.resolve(this.dbInstance);
+    if (this.dbPromise) {
+      return this.dbPromise;
     }
-    return new Promise((resolve, reject) => {
+    this.dbPromise = new Promise((resolve, reject) => {
       const request = indexedDB.open(this.DB_NAME, 1);
       
       request.onupgradeneeded = (event: IDBVersionChangeEvent) => {
@@ -19,14 +19,15 @@ export class IndexedChunkStore {
       };
 
       request.onsuccess = (event: Event) => {
-        this.dbInstance = (event.target as IDBOpenDBRequest).result;
-        resolve(this.dbInstance);
+        resolve((event.target as IDBOpenDBRequest).result);
       };
 
       request.onerror = (event: Event) => {
+        this.dbPromise = null;
         reject((event.target as IDBOpenDBRequest).error);
       };
     });
+    return this.dbPromise;
   }
 
   private static writeQueue = new Map<string, {

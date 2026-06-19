@@ -266,7 +266,7 @@ export function usePeer(username?: string) {
       setError(null);
 
       const conn = peerRef.current.connect(`nexbeam-${targetId}`, {
-        reliable: false,         // Use unordered, unreliable SCTP
+        reliable: true,          // Reliable SCTP — native retransmission, no chunk loss
         serialization: 'binary', // Force binary mode to skip msgpack overhead
         metadata: { username }   // Pass username to sender
       });

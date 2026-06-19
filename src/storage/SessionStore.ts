@@ -38,14 +38,14 @@ class MemorySessionStore {
 }
 
 export class SessionStore {
-  private static dbInstance: IDBDatabase | null = null;
+  private static dbPromise: Promise<IDBDatabase> | null = null;
   private static useMemory = typeof window === 'undefined' || typeof window.indexedDB === 'undefined';
 
   private static openDB(): Promise<IDBDatabase> {
-    if (this.dbInstance) {
-      return Promise.resolve(this.dbInstance);
+    if (this.dbPromise) {
+      return this.dbPromise;
     }
-    return new Promise((resolve, reject) => {
+    this.dbPromise = new Promise((resolve, reject) => {
       const req = indexedDB.open(DB_NAME, 1);
       req.onupgradeneeded = () => {
         const db = req.result;
@@ -54,11 +54,14 @@ export class SessionStore {
         }
       };
       req.onsuccess = () => {
-        this.dbInstance = req.result;
-        resolve(this.dbInstance);
+        resolve(req.result);
       };
-      req.onerror = () => reject(req.error);
+      req.onerror = () => {
+        this.dbPromise = null;
+        reject(req.error);
+      };
     });
+    return this.dbPromise;
   }
 
   static async save(state: ResumptionState): Promise<void> {
