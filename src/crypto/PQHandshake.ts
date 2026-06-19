@@ -178,16 +178,24 @@ export class PQHandshake {
     }
   }
 
-  // Combine public keys and ciphertexts exchanged to construct a transcript
   private buildTranscriptBytes(): Uint8Array {
     const encoder = new TextEncoder();
+
+    const initX25519 = this.isInitiator ? this.x25519Keys.publicKey : this.peerX25519Pub;
+    const initMLKEM = this.isInitiator ? this.mlkemKeys.publicKey : this.peerMLKEMPub;
+    const initMLDSA = this.isInitiator ? this.mldsaKeys.publicKey : this.peerMLDSAPub;
+
+    const accX25519 = this.isInitiator ? this.peerX25519Pub : this.x25519Keys.publicKey;
+    const accMLKEM = this.isInitiator ? this.peerMLKEMPub : this.mlkemKeys.publicKey;
+    const accMLDSA = this.isInitiator ? this.peerMLDSAPub : this.mldsaKeys.publicKey;
+
     const parts = [
-      this.peerX25519Pub,
-      this.peerMLKEMPub,
-      this.peerMLDSAPub,
-      this.x25519Keys.publicKey,
-      this.mlkemKeys.publicKey,
-      this.mldsaKeys.publicKey,
+      initX25519,
+      initMLKEM,
+      initMLDSA,
+      accX25519,
+      accMLKEM,
+      accMLDSA,
       this.encapCiphertext
     ].join('|');
     return encoder.encode(parts);
