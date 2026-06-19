@@ -51,6 +51,10 @@ export type ErrorPayload = {
   message: string;
 };
 
+export type ConnectionApprovedPayload = {
+  type: 'connection_approved';
+};
+
 export type ControlMessage =
   | HandshakeMsgInit
   | HandshakeMsgResponse
@@ -60,5 +64,6 @@ export type ControlMessage =
   | AckPayload
   | SackPayload
   | CompletePayload
-  | ErrorPayload;
+  | ErrorPayload
+  | ConnectionApprovedPayload;
 

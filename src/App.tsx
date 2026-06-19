@@ -3,6 +3,7 @@ import { IdleScreen } from './screens/IdleScreen';
 import { SendScreen } from './screens/SendScreen';
 import { ReceiveScreen } from './screens/ReceiveScreen';
 import { ErrorScreen } from './screens/ErrorScreen';
+import { ConnectionStatus } from './components/ConnectionStatus';
 import { Send, ArrowLeft } from 'lucide-react';
 
 export default function App() {
@@ -67,6 +68,13 @@ export default function App() {
               status={status}
               onBack={handleBack}
               onRetry={handleRetry}
+            />
+          ) : status === 'waiting_approval' ? (
+            <ConnectionStatus 
+              status={status}
+              isSender={mode === 'send'}
+              onApprove={approveConnection}
+              onReject={rejectConnection}
             />
           ) : mode === 'idle' ? (
             <IdleScreen 

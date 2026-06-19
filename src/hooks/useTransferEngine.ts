@@ -47,7 +47,6 @@ export function useTransferEngine(connection: DataConnection | null) {
     setMetadata(null);
     setTransferResult(null);
     setProgress(null);
-    engineRef.current = null;
   }, []);
 
   const sendFile = useCallback(async (file: File) => {
@@ -116,9 +115,7 @@ export function useTransferEngine(connection: DataConnection | null) {
     const engine = new TransferEngine(isInitiator, delegate);
     engineRef.current = engine;
 
-    if (isInitiator) {
-      engine.startHandshake();
-    }
+    // Initiator starts the handshake upon receiving 'connection_approved' message from host
 
     const handleData = async (data: unknown) => {
       try {

@@ -22,6 +22,8 @@ export class TransferEngine {
   private handshake: PQHandshake;
   private handshakeCompleted = false;
 
+  private isInitiator: boolean;
+
   // Session keys derived from PQHandshake
   private encryptKey: Uint8Array | null = null;
   private decryptKey: Uint8Array | null = null;
@@ -36,6 +38,7 @@ export class TransferEngine {
   private lastChunkTimes = new Map<number, number>();
 
   constructor(isInitiator: boolean, delegate: TransferEngineDelegate) {
+    this.isInitiator = isInitiator;
     this.delegate = delegate;
 
     this.handshake = new PQHandshake(
@@ -60,6 +63,13 @@ export class TransferEngine {
 
   // Handle incoming control messages
   async handleControlMessage(msg: ControlMessage): Promise<void> {
+    if (msg.type === 'connection_approved') {
+      if (this.isInitiator) {
+        this.startHandshake();
+      }
+      return;
+    }
+
     if (!this.handshakeCompleted) {
       await this.handshake.handleMessage(msg);
       return;
