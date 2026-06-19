@@ -21,6 +21,7 @@ export class TransferEngine {
   private delegate: TransferEngineDelegate;
   private handshake: PQHandshake;
   private handshakeCompleted = false;
+  private finalized = false;
 
   private isInitiator: boolean;
 
@@ -84,6 +85,7 @@ export class TransferEngine {
         meta.merkleRoot,
         meta.chunkSize
       );
+      this.finalized = false;
       
       this.startTime = Date.now();
       this.delegate.onProgress({
@@ -178,8 +180,9 @@ export class TransferEngine {
       // Send SACK acknowledgement back to sender
       this.sendSack();
 
-      // Check if file is fully received
-      if (completedCount === this.sessionState.completedChunks.length) {
+      // Check if file is fully received and not already finalized
+      if (completedCount === this.sessionState.completedChunks.length && !this.finalized) {
+        this.finalized = true;
         try {
           const result = await ChunkStore.finalizeFile(
             this.sessionState.sessionId,
@@ -198,6 +201,7 @@ export class TransferEngine {
             sessionId: this.sessionState.sessionId
           });
         } catch (err: unknown) {
+          this.finalized = false;
           const msg = err instanceof Error ? err.message : String(err);
           this.delegate.onError(`Failed to stitch file: ${msg}`);
         }
@@ -237,6 +241,7 @@ export class TransferEngine {
         merkleRoot,
         chunkSize
       );
+      this.finalized = false;
 
       this.startTime = Date.now();
 
