@@ -67,6 +67,12 @@ export function DeviceList({ localDevices, discoveryError, onConnect }: DeviceLi
         role="listbox"
         aria-label="Nearby Devices on Local Wi-Fi"
         onKeyDown={handleKeyDown}
+        onFocus={() => {
+          if (focusedIndex === -1 && localDevices.length > 0) {
+            setFocusedIndex(0);
+          }
+        }}
+        onBlur={() => setFocusedIndex(-1)}
         className="flex flex-col gap-2 outline-none"
         tabIndex={localDevices.length > 0 ? 0 : -1}
       >

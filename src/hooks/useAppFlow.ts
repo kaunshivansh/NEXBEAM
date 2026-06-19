@@ -34,8 +34,21 @@ export function useAppFlow() {
     disconnect,
   } = usePeer();
 
+  const [username, setUsernameState] = useState<string>(() => {
+    return localStorage.getItem('nexbeam_username') || '';
+  });
+
+  const setUsername = useCallback((newUsername: string) => {
+    setUsernameState(newUsername);
+    if (newUsername) {
+      localStorage.setItem('nexbeam_username', newUsername);
+    } else {
+      localStorage.removeItem('nexbeam_username');
+    }
+  }, []);
+
   const transfer = useTransferEngine(connection);
-  const discovery = useLocalDiscovery(peerId);
+  const discovery = useLocalDiscovery(peerId, username || null);
 
   // Sync mode state with state machine value changes
   useEffect(() => {
@@ -201,5 +214,7 @@ export function useAppFlow() {
     handleRetry,
     transfer,
     discovery,
+    username,
+    setUsername,
   };
 }

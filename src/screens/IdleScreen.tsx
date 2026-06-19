@@ -1,10 +1,12 @@
-import { Send, Download } from 'lucide-react';
+import { Send, Download, User } from 'lucide-react';
 import { DeviceList } from '../components/DeviceList';
 import type { LocalDevice } from '../components/DeviceList';
 
 interface IdleScreenProps {
   localDevices: LocalDevice[];
   discoveryError: string | null;
+  username: string;
+  onUsernameChange: (newUsername: string) => void;
   onSendMode: () => void;
   onReceiveMode: () => void;
   onLocalConnect: (peerId: string) => void;
@@ -13,6 +15,8 @@ interface IdleScreenProps {
 export function IdleScreen({
   localDevices,
   discoveryError,
+  username,
+  onUsernameChange,
   onSendMode,
   onReceiveMode,
   onLocalConnect
@@ -39,6 +43,24 @@ export function IdleScreen({
           <Download size={20} className="transition-transform group-hover:translate-y-1" aria-hidden="true" />
           <span>Receive File</span>
         </button>
+      </div>
+
+      {/* Username Setup */}
+      <div className="bg-slate-900/50 border border-slate-700/50 p-4 rounded-xl flex flex-col gap-2">
+        <label htmlFor="username-input" className="text-xs font-semibold text-slate-400 tracking-wider uppercase flex items-center gap-1.5">
+          <User size={14} aria-hidden="true" />
+          Your Username (Local Discovery)
+        </label>
+        <div className="flex gap-2">
+          <input
+            id="username-input"
+            type="text"
+            value={username}
+            onChange={(e) => onUsernameChange(e.target.value)}
+            placeholder="e.g. MyLaptop"
+            className="flex-1 bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all"
+          />
+        </div>
       </div>
 
       <DeviceList 

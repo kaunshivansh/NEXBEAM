@@ -3,9 +3,8 @@ import { Loader2, CheckCircle2, XCircle, Send, File as FileIcon } from 'lucide-r
 import { ConnectionStatus } from '../components/ConnectionStatus';
 import { TransferProgress } from '../components/TransferProgress';
 import type { PeerStatus } from '../hooks/usePeer';
-import type { TransferMetadata, TransferResult } from '../hooks/useTransferEngine';
+import type { TransferMetadata, TransferResult, TransferProgress as ProgressType } from '../hooks/useTransferEngine';
 import type { DataConnection } from 'peerjs';
-import type { TransferProgress as ProgressType } from '../hooks/useTransferProgress';
 
 interface SendScreenProps {
   peerId: string | null;

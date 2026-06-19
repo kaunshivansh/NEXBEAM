@@ -2,7 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import { ZeroConf } from 'capacitor-zeroconf';
 import mqtt from 'mqtt';
-import { IncrementalHasher } from '../services/checksum';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '../crypto/Integrity';
 
 export type LocalDevice = {
   name: string;
@@ -10,7 +11,7 @@ export type LocalDevice = {
   serviceName: string;
 };
 
-export function useLocalDiscovery(myPeerId: string | null) {
+export function useLocalDiscovery(myPeerId: string | null, username: string | null = null) {
   const [localDevices, setLocalDevices] = useState<LocalDevice[]>([]);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
   
@@ -81,7 +82,7 @@ export function useLocalDiscovery(myPeerId: string | null) {
             await ZeroConf.register({
               type: '_nexbeam._tcp.',
               domain: 'local.',
-              name: `nexbeam-device-${randomId}`,
+              name: username ? `nexbeam-device-${username}` : `nexbeam-device-${randomId}`,
               port: 5173,
               props: {
                 peerId: encodedPeerId
@@ -136,9 +137,7 @@ export function useLocalDiscovery(myPeerId: string | null) {
           const publicIp = data.ip;
 
           // 2. Hash public IP to generate an anonymous broker topic
-          const hasher = new IncrementalHasher('sha256');
-          hasher.update(new TextEncoder().encode(publicIp));
-          const ipHash = hasher.finalize();
+          const ipHash = bytesToHex(sha256(new TextEncoder().encode(publicIp)));
           topic = `nexbeam/discovery/${ipHash}`;
 
           console.log('Web Discovery matching initialized on IP hash topic:', topic);
@@ -163,7 +162,7 @@ export function useLocalDiscovery(myPeerId: string | null) {
               isSubscribed = true;
 
               // Broadcast presence immediately
-              const friendlyName = `web-device-${Math.floor(Math.random() * 1000)}`;
+              const friendlyName = username || `web-device-${Math.floor(Math.random() * 1000)}`;
               const presencePayload = JSON.stringify({
                 action: 'added',
                 peerId: myPeerId,
@@ -243,7 +242,7 @@ export function useLocalDiscovery(myPeerId: string | null) {
         }
       };
     }
-  }, [myPeerId]);
+  }, [myPeerId, username]);
 
   return { localDevices, discoveryError };
 }

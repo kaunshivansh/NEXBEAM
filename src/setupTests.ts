@@ -1,6 +1,72 @@
 import '@testing-library/jest-dom';
 import { vi } from 'vitest';
 
+// Mock localStorage globally to prevent Node 20+ experimental warnings and conflicts
+const store: Record<string, string> = {};
+const baseMock = {
+  getItem: (key: string) => store[key] || null,
+  setItem: (key: string, value: string) => { store[key] = String(value); },
+  removeItem: (key: string) => { delete store[key]; },
+  clear: () => {
+    Object.keys(store).forEach(key => delete store[key]);
+  },
+  key: (index: number) => Object.keys(store)[index] || null,
+  get length() {
+    return Object.keys(store).length;
+  }
+};
+
+const mockLocalStorage = new Proxy(baseMock, {
+  get(target, prop, receiver) {
+    if (prop in target) {
+      return Reflect.get(target, prop, receiver);
+    }
+    if (typeof prop === 'string') {
+      return store[prop] || null;
+    }
+    return undefined;
+  },
+  set(target, prop, value, receiver) {
+    if (typeof prop === 'string') {
+      store[prop] = String(value);
+      return true;
+    }
+    return Reflect.set(target, prop, value, receiver);
+  },
+  deleteProperty(target, prop) {
+    if (typeof prop === 'string') {
+      delete store[prop];
+      return true;
+    }
+    return Reflect.deleteProperty(target, prop);
+  },
+  ownKeys() {
+    return Object.keys(store);
+  },
+  getOwnPropertyDescriptor(_target, prop) {
+    if (typeof prop === 'string' && prop in store) {
+      return {
+        enumerable: true,
+        configurable: true,
+        value: store[prop]
+      };
+    }
+    return undefined;
+  }
+});
+
+Object.defineProperty(global, 'localStorage', {
+  value: mockLocalStorage,
+  writable: true,
+});
+if (typeof window !== 'undefined') {
+  Object.defineProperty(window, 'localStorage', {
+    value: mockLocalStorage,
+    writable: true,
+  });
+}
+
+
 // Mock Capacitor Core
 vi.mock('@capacitor/core', () => ({
   Capacitor: {

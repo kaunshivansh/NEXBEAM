@@ -27,7 +27,9 @@ export default function App() {
     showScanner,
     setShowScanner,
     validationError,
-    setValidationError
+    setValidationError,
+    username,
+    setUsername
   } = useAppFlow();
 
   const isErrorState = error || ((status === 'disconnected' || status === 'error') && mode !== 'idle');
@@ -70,6 +72,8 @@ export default function App() {
             <IdleScreen 
               localDevices={discovery.localDevices}
               discoveryError={discovery.discoveryError}
+              username={username}
+              onUsernameChange={setUsername}
               onSendMode={handleSendMode}
               onReceiveMode={handleReceiveMode}
               onLocalConnect={handleLocalConnect}

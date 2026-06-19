@@ -13,6 +13,10 @@ export type PeerStatus =
   | 'error' 
   | 'waiting_approval';
 
+export interface CustomConnection extends DataConnection {
+  isInitiator?: boolean;
+}
+
 export function usePeer() {
   const [peerId, setPeerId] = useState<string | null>(null);
   const [status, setStatus] = useState<PeerStatus>('disconnected');
@@ -153,6 +157,7 @@ export function usePeer() {
     });
 
     peer.on('connection', (conn) => {
+      (conn as CustomConnection).isInitiator = false;
       setPendingConnection(conn);
       setStatus('waiting_approval');
     });
@@ -223,6 +228,7 @@ export function usePeer() {
       const conn = peerRef.current.connect(`nexbeam-${targetId}`, {
         reliable: true,
       });
+      (conn as CustomConnection).isInitiator = true;
 
       const handshakeTimeout = setTrackedTimeout(() => {
         if (conn && !conn.open) {
