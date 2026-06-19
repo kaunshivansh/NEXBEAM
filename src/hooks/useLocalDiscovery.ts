@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
+import { Capacitor } from '@capacitor/core';
 import { ZeroConf } from 'capacitor-zeroconf';
 
 export type LocalDevice = {
@@ -12,99 +12,92 @@ export function useLocalDiscovery(myPeerId: string | null, username: string | nu
   const [localDevices, setLocalDevices] = useState<LocalDevice[]>([]);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
   
-  const listenerRef = useRef<PluginListenerHandle | null>(null);
   const isRegisteredRef = useRef(false);
 
   useEffect(() => {
-    // Native platform only: ZeroConf (mDNS/DNS-SD) Discovery
     if (!Capacitor.isNativePlatform()) return;
+    let cancelled = false;
 
     const setupNative = async () => {
+      // Watch for services — use callback param (not addListener), because the
+      // Android plugin sends events via RETURN_CALLBACK on the watch() call itself
       try {
-        console.log('Starting ZeroConf watch...');
-        await ZeroConf.watch({ type: '_nexbeam._tcp.', domain: 'local.' });
-        
-        if (listenerRef.current) {
-          listenerRef.current.remove();
-          listenerRef.current = null;
-        }
+        await ZeroConf.watch(
+          { type: '_nexbeam._tcp.', domain: 'local.' },
+          (result) => {
+            if (cancelled) return;
 
-        const listener = await ZeroConf.addListener('discover', (result) => {
-          console.log('ZeroConf discover event:', result);
-          if (result.action === 'resolved' || result.action === 'added') {
-            const service = result.service;
-            if (service.txtRecord && service.txtRecord.peerId) {
-               try {
-                 const decodedPeerId = atob(service.txtRecord.peerId);
-                 if (decodedPeerId === myPeerId) return;
+            if (result.action === 'resolved' || result.action === 'added') {
+              const service = result.service;
+              if (service.txtRecord?.peerId) {
+                try {
+                  const decodedPeerId = atob(service.txtRecord.peerId);
+                  if (decodedPeerId === myPeerId) return;
 
-                 setLocalDevices(prev => {
+                  setLocalDevices(prev => {
                     const filtered = prev.filter(d => d.peerId !== decodedPeerId);
                     const friendlyName = service.name.replace('nexbeam-device-', '');
-                    
                     return [...filtered, { 
                       name: friendlyName, 
                       peerId: decodedPeerId,
                       serviceName: service.name 
                     }];
-                 });
-               } catch (e) {
-                 console.error('Failed to decode ZeroConf peer ID:', e);
-               }
+                  });
+                } catch (e) {
+                  console.error('Failed to decode ZeroConf peer ID:', e);
+                }
+              }
+            } else if (result.action === 'removed') {
+              setLocalDevices(prev => prev.filter(d => d.serviceName !== result.service.name));
             }
-          } else if (result.action === 'removed') {
-               setLocalDevices(prev => prev.filter(d => d.serviceName !== result.service.name));
           }
-        });
-
-        listenerRef.current = listener;
+        );
       } catch (err: unknown) {
+        if (cancelled) return;
         console.error("ZeroConf watch failed", err);
         const errMsg = err instanceof Error ? err.message : 'Unknown';
         setDiscoveryError(`Watch failed: ${errMsg}`);
+        return;
       }
 
-      if (myPeerId) {
-        try {
-          console.log('Registering ZeroConf service for peer:', myPeerId);
-          const randomId = Math.floor(Math.random() * 1000);
-          const encodedPeerId = btoa(myPeerId);
-          
-          await ZeroConf.register({
-            type: '_nexbeam._tcp.',
-            domain: 'local.',
-            name: username ? `nexbeam-device-${username}` : `nexbeam-device-${randomId}`,
-            port: 0,
-            props: {
-              peerId: encodedPeerId
-            }
-          });
-          isRegisteredRef.current = true;
-        } catch (err: unknown) {
-          console.error("ZeroConf register failed", err);
-          const errMsg = err instanceof Error ? err.message : 'Unknown';
-          setDiscoveryError(`Register failed: ${errMsg}`);
-        }
+      if (cancelled || !myPeerId) return;
+
+      try {
+        const randomId = Math.floor(Math.random() * 1000);
+        const encodedPeerId = btoa(myPeerId);
+        
+        await ZeroConf.register({
+          type: '_nexbeam._tcp.',
+          domain: 'local.',
+          name: username ? `nexbeam-device-${username}` : `nexbeam-device-${randomId}`,
+          port: 0,
+          props: {
+            peerId: encodedPeerId
+          }
+        });
+        isRegisteredRef.current = true;
+      } catch (err: unknown) {
+        if (cancelled) return;
+        console.error("ZeroConf register failed", err);
+        const errMsg = err instanceof Error ? err.message : 'Unknown';
+        setDiscoveryError(`Register failed: ${errMsg}`);
       }
     };
 
     setupNative();
 
     return () => {
+      cancelled = true;
       const teardown = async () => {
-         try {
-           if (listenerRef.current) {
-             listenerRef.current.remove();
-             listenerRef.current = null;
-           }
-           await ZeroConf.unwatch({ type: '_nexbeam._tcp.', domain: 'local.' });
-           if (isRegisteredRef.current) {
-             await ZeroConf.stop();
-             isRegisteredRef.current = false;
-           }
-         } catch (e) {
-           console.error("ZeroConf teardown failed", e);
-         }
+        try {
+          await ZeroConf.unwatch({ type: '_nexbeam._tcp.', domain: 'local.' });
+          if (isRegisteredRef.current) {
+            await ZeroConf.stop();
+            isRegisteredRef.current = false;
+          }
+        } catch (e) {
+          console.error("ZeroConf teardown failed", e);
+        }
       };
       teardown();
     };

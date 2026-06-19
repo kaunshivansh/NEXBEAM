@@ -302,13 +302,23 @@ export class TransferEngine {
       const chunkSize = this.scheduler.getChunkSize();
       const totalChunks = Math.ceil(file.size / chunkSize);
       
-      // Calculate Merkle tree leaves using SHA3-256 incrementally
-      const leaves: Uint8Array[] = [];
-      for (let i = 0; i < totalChunks; i++) {
-        const slice = file.slice(i * chunkSize, (i + 1) * chunkSize);
-        const buf = new Uint8Array(await slice.arrayBuffer());
-        leaves.push(computeSHA3(buf));
-      }
+      // Calculate Merkle tree leaves concurrently using a worker pool (concurrency 16)
+      const leaves: Uint8Array[] = new Array(totalChunks);
+      let leafIndex = 0;
+
+      const hashWorker = async () => {
+        while (true) {
+          const i = leafIndex++;
+          if (i >= totalChunks) break;
+          const slice = file.slice(i * chunkSize, (i + 1) * chunkSize);
+          const buf = new Uint8Array(await slice.arrayBuffer());
+          leaves[i] = computeSHA3(buf);
+        }
+      };
+
+      const workers = Array.from({ length: 16 }, () => hashWorker());
+      await Promise.all(workers);
+
       const merkleLeaves = leaves.map(bytesToHex);
       const merkleRoot = bytesToHex(buildMerkleRoot(leaves));
 

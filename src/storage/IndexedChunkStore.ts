@@ -86,14 +86,36 @@ export class IndexedChunkStore {
     totalChunks: number,
     fileType: string
   ): Promise<Blob> {
-    const chunks: Uint8Array[] = [];
-    for (let i = 0; i < totalChunks; i++) {
-      const chunk = await this.readChunk(sessionId, i);
-      if (!chunk) {
-        throw new Error(`Missing chunk index ${i} during reconstruction.`);
+    const db = await this.openDB();
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction(this.STORE_NAME, 'readonly');
+      const store = transaction.objectStore(this.STORE_NAME);
+      const chunks: Uint8Array[] = new Array(totalChunks);
+      let loaded = 0;
+      let failed = false;
+
+      for (let i = 0; i < totalChunks; i++) {
+        const key = `${sessionId}_${i}`;
+        const request = store.get(key);
+        request.onsuccess = () => {
+          if (failed) return;
+          if (!request.result) {
+            failed = true;
+            reject(new Error(`Missing chunk index ${i} during reconstruction.`));
+            return;
+          }
+          chunks[i] = request.result as Uint8Array;
+          loaded++;
+          if (loaded === totalChunks) {
+            resolve(new Blob(chunks as unknown as BlobPart[], { type: fileType }));
+          }
+        };
+        request.onerror = () => {
+          if (failed) return;
+          failed = true;
+          reject(request.error);
+        };
       }
-      chunks.push(chunk);
-    }
-    return new Blob(chunks as unknown as BlobPart[], { type: fileType });
+    });
   }
 }
