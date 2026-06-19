@@ -23,8 +23,45 @@ export function usePeer(username?: string) {
   const [error, setError] = useState<string | null>(null);
   const [connection, setConnection] = useState<DataConnection | null>(null);
   const [pendingConnection, setPendingConnection] = useState<DataConnection | null>(null);
+  const [iceServers, setIceServers] = useState<RTCIceServer[]>([]);
   
   const peerRef = useRef<Peer | null>(null);
+
+  useEffect(() => {
+    const fetchIce = async () => {
+      try {
+        const res = await fetch('/api/turn');
+        if (res.ok) {
+          const data = await res.json();
+          const formatted: RTCIceServer[] = [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'stun:stun.nextcloud.com:443' }
+          ];
+          if (Array.isArray(data)) {
+            for (const s of data) {
+              if (s.urls) {
+                if (Array.isArray(s.urls)) {
+                  for (const u of s.urls) {
+                    formatted.push({
+                      urls: u,
+                      username: s.username,
+                      credential: s.credential
+                    });
+                  }
+                } else {
+                  formatted.push(s);
+                }
+              }
+            }
+          }
+          setIceServers(formatted);
+        }
+      } catch (err) {
+        console.warn('Failed to fetch dynamic TURN credentials, using defaults:', err);
+      }
+    };
+    fetchIce();
+  }, []);
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const keepaliveIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -137,36 +174,18 @@ export function usePeer(username?: string) {
     
     const debugLevel = import.meta.env.DEV ? 2 : 0;
 
+    const fallbackIceServers = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun.nextcloud.com:443' },
+      { urls: 'stun:stun.bethesda.net:3478' },
+      { urls: 'stun:stun.freeswitch.org:3478' },
+      { urls: 'stun:stun.sonetel.net:3478' },
+      { urls: 'stun:stun.voipia.net:3478' },
+      { urls: 'stun:stun.relay.metered.ca:80' }
+    ];
+
     const iceConfig = {
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun.nextcloud.com:443' },
-        { urls: 'stun:stun.bethesda.net:3478' },
-        { urls: 'stun:stun.freeswitch.org:3478' },
-        { urls: 'stun:stun.sonetel.net:3478' },
-        { urls: 'stun:stun.voipia.net:3478' },
-        { urls: 'stun:stun.relay.metered.ca:80' },
-        {
-          urls: 'turn:global.relay.metered.ca:80',
-          username: 'e7e5c05e9b29f4a72c34bbcb',
-          credential: 'qMPKCLi3+sNFKT6f',
-        },
-        {
-          urls: 'turn:global.relay.metered.ca:80?transport=tcp',
-          username: 'e7e5c05e9b29f4a72c34bbcb',
-          credential: 'qMPKCLi3+sNFKT6f',
-        },
-        {
-          urls: 'turn:global.relay.metered.ca:443',
-          username: 'e7e5c05e9b29f4a72c34bbcb',
-          credential: 'qMPKCLi3+sNFKT6f',
-        },
-        {
-          urls: 'turns:global.relay.metered.ca:443?transport=tcp',
-          username: 'e7e5c05e9b29f4a72c34bbcb',
-          credential: 'qMPKCLi3+sNFKT6f',
-        },
-      ],
+      iceServers: iceServers.length > 0 ? iceServers : fallbackIceServers
     };
 
     const peerOptions = { debug: debugLevel, config: iceConfig };
@@ -244,7 +263,7 @@ export function usePeer(username?: string) {
     });
 
     peerRef.current = peer;
-  }, [clearTrackedTimeouts, setTrackedTimeout]);
+  }, [clearTrackedTimeouts, setTrackedTimeout, iceServers]);
 
   const connectToPeer = useCallback((targetId: string) => {
     if (!peerRef.current) return;

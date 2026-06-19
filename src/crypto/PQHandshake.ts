@@ -1,3 +1,4 @@
+import { x25519 } from '@noble/curves/ed25519.js';
 import { KeyManager, type KeyPairHex } from './KeyManager';
 import { hexToBytes, bytesToHex } from './Integrity';
 import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
@@ -7,6 +8,7 @@ export interface HandshakeResult {
   senderKey: Uint8Array;
   receiverKey: Uint8Array;
   peerMLDSAPub: string;
+  sas: string;
 }
 
 export class PQHandshake {
@@ -169,7 +171,8 @@ export class PQHandshake {
           this.onComplete({
             senderKey: this.isInitiator ? keys.senderKey : keys.receiverKey,
             receiverKey: this.isInitiator ? keys.receiverKey : keys.senderKey,
-            peerMLDSAPub: this.peerMLDSAPub
+            peerMLDSAPub: this.peerMLDSAPub,
+            sas: keys.sas
           });
         }
       }
@@ -201,4 +204,3 @@ export class PQHandshake {
     return encoder.encode(parts);
   }
 }
-import { x25519 } from '@noble/curves/ed25519.js';

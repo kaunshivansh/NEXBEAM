@@ -33,6 +33,7 @@ export function useTransferEngine(connection: DataConnection | null) {
   const [metadata, setMetadata] = useState<TransferMetadata | null>(null);
   const [transferResult, setTransferResult] = useState<TransferResult | null>(null);
   const [progress, setProgress] = useState<TransferProgress | null>(null);
+  const [sasCode, setSasCode] = useState<string | null>(null);
 
   const engineRef = useRef<TransferEngine | null>(null);
 
@@ -47,6 +48,7 @@ export function useTransferEngine(connection: DataConnection | null) {
     setMetadata(null);
     setTransferResult(null);
     setProgress(null);
+    setSasCode(null);
   }, []);
 
   const sendFile = useCallback(async (file: File) => {
@@ -86,6 +88,9 @@ export function useTransferEngine(connection: DataConnection | null) {
     const delegate = {
       onProgress: (prog: TransferProgress) => {
         setProgress(prog);
+      },
+      onHandshakeComplete: (sas: string) => {
+        setSasCode(sas);
       },
       onSuccess: (result: Blob | string, fileName: string) => {
         setIsSending(false);
@@ -189,6 +194,12 @@ export function useTransferEngine(connection: DataConnection | null) {
     };
   }, [connection]);
 
+  const abandonSession = useCallback(async () => {
+    if (engineRef.current) {
+      await engineRef.current.abandonSession();
+    }
+  }, []);
+
   return {
     sendFile,
     progress,
@@ -197,5 +208,7 @@ export function useTransferEngine(connection: DataConnection | null) {
     metadata,
     transferResult,
     resetTransfer,
+    sasCode,
+    abandonSession,
   };
 }

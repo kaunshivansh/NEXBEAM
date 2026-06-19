@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Html5Qrcode } from 'html5-qrcode';
+import type { Html5Qrcode } from 'html5-qrcode';
 import { X } from 'lucide-react';
 
 interface QRScannerProps {
@@ -20,33 +20,45 @@ export function QRScanner({ onScan, onClose }: QRScannerProps) {
   }, [onScan, onClose]);
 
   useEffect(() => {
-    const html5QrCode = new Html5Qrcode('qr-reader');
-    scannerRef.current = html5QrCode;
+    let active = true;
 
-    html5QrCode.start(
-      { facingMode: 'environment' },
-      {
-        fps: 10,
-        qrbox: { width: 250, height: 250 },
-        aspectRatio: 1.0,
-      },
-      (decodedText) => {
-        if (scannerRef.current && scannerRef.current.isScanning) {
-          scannerRef.current.stop().then(() => {
-            onScanRef.current(decodedText);
-          }).catch(console.error);
-        }
-      },
-      () => {
-        // Continuous scanning parse errors are expected, ignore them safely
+    const initScanner = async () => {
+      try {
+        const { Html5Qrcode: Html5QrcodeLib } = await import('html5-qrcode');
+        if (!active) return;
+
+        const html5QrCode = new Html5QrcodeLib('qr-reader');
+        scannerRef.current = html5QrCode;
+
+        await html5QrCode.start(
+          { facingMode: 'environment' },
+          {
+            fps: 10,
+            qrbox: { width: 250, height: 250 },
+            aspectRatio: 1.0,
+          },
+          (decodedText) => {
+            if (active && scannerRef.current && scannerRef.current.isScanning) {
+              scannerRef.current.stop().then(() => {
+                onScanRef.current(decodedText);
+              }).catch(console.error);
+            }
+          },
+          () => {
+            // Continuous scanning parse errors are expected, ignore them safely
+          }
+        );
+      } catch (err) {
+        console.error('Failed to start scanner', err);
+        alert('Camera access denied or unavailable.');
+        onCloseRef.current();
       }
-    ).catch((err) => {
-      console.error('Failed to start scanner', err);
-      alert('Camera access denied or unavailable.');
-      onCloseRef.current();
-    });
+    };
+
+    initScanner();
 
     return () => {
+      active = false;
       if (scannerRef.current && scannerRef.current.isScanning) {
         scannerRef.current.stop().catch(console.error);
       }

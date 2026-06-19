@@ -16,12 +16,12 @@ export default function App() {
     pendingConnection,
     approveConnection,
     rejectConnection,
-    connectToPeer,
     handleSendMode,
     handleReceiveMode,
     handleLocalConnect,
     handleBack,
     handleRetry,
+    handleConnectSubmit,
     transfer,
     discovery,
     codeInput,
@@ -111,7 +111,7 @@ export default function App() {
               setValidationError={setValidationError}
               status={status}
               connection={connection}
-              connectToPeer={connectToPeer}
+              connectToPeer={handleConnectSubmit}
               transfer={transfer}
               onBack={handleBack}
             />

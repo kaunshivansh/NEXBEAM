@@ -2,12 +2,62 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss://*.peerjs.com https://*.peerjs.com wss://0.peerjs.com wss://*.peerjs.com:443; img-src 'self' data:; media-src 'self'; frame-src 'none';" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' wss://*.peerjs.com https://*.peerjs.com https://*.metered.ca wss://*.metered.ca; frame-ancestors 'none'; object-src 'none';" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>nexbeam</title>
+    
+    <!-- Google Site Verification -->
+    <meta name="google-site-verification" content="oBIWKKBtCSTVujXQcjR2uIBJoiGzFlxn-9TeQHzhxkE" />
+    
+    <!-- Primary SEO Metadata -->
+    <title>NEXBEAM - Secure Peer-to-Peer File Transfer</title>
+    <meta name="description" content="NEXBEAM is a lightning-fast, secure peer-to-peer file sharing application using hybrid post-quantum cryptography. Share files directly with zero size limits." />
+    <meta name="keywords" content="peer-to-peer, file sharing, p2p transfer, encrypted file transfer, secure file sharing, post quantum cryptography, webRTC file transfer" />
+    <meta name="author" content="NEXBEAM Team" />
+    
+    <!-- Open Graph / Facebook -->
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://nexbeam.vercel.app/" />
+    <meta property="og:title" content="NEXBEAM - Secure Peer-to-Peer File Transfer" />
+    <meta property="og:description" content="Share files directly with end-to-end encryption. No storage, no file limits, and absolute privacy." />
+    <meta property="og:image" content="https://nexbeam.vercel.app/og-image.png" />
+
+    <!-- Twitter -->
+    <meta property="twitter:card" content="summary_large_image" />
+    <meta property="twitter:url" content="https://nexbeam.vercel.app/" />
+    <meta property="twitter:title" content="NEXBEAM - Secure Peer-to-Peer File Transfer" />
+    <meta property="twitter:description" content="Share files directly with end-to-end encryption. No storage, no file limits, and absolute privacy." />
+    <meta property="twitter:image" content="https://nexbeam.vercel.app/og-image.png" />
+
+    <!-- Custom Web Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+
+    <!-- Structured JSON-LD Metadata -->
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      "name": "NEXBEAM",
+      "url": "https://nexbeam.vercel.app/",
+      "description": "Secure, serverless peer-to-peer file transfer application utilizing end-to-end hybrid post-quantum cryptography.",
+      "applicationCategory": "Utility",
+      "operatingSystem": "All",
+      "browserRequirements": "Requires WebRTC and JavaScript support."
+    }
+    </script>
   </head>
   <body>
+    <noscript>
+      <div style="text-align: center; padding: 2rem; font-family: 'Outfit', sans-serif; color: #f8fafc; background: #020617; min-height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center;">
+        <h1 style="color: #ef4444; font-size: 2rem; margin-bottom: 1rem;">JavaScript Required</h1>
+        <p style="max-width: 500px; line-height: 1.6; color: #94a3b8;">
+          NEXBEAM uses client-side end-to-end hybrid post-quantum cryptography and direct WebRTC connections to transfer files safely. Please enable JavaScript in your browser to proceed.
+        </p>
+      </div>
+    </noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

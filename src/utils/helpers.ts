@@ -2,9 +2,11 @@ export const adjectives = ['purple', 'fast', 'brave', 'silent', 'clever', 'lucky
 export const nouns = ['elephant', 'tiger', 'eagle', 'shark', 'falcon', 'wolf', 'bear', 'fox', 'lion', 'hawk', 'owl', 'stag'];
 
 export function generateCodePhrase(): string {
-  const adj = adjectives[Math.floor(Math.random() * adjectives.length)];
-  const noun = nouns[Math.floor(Math.random() * nouns.length)];
-  const num = Math.floor(1000 + Math.random() * 9000); // 1000 to 9999 (9000 combinations)
+  const array = new Uint32Array(3);
+  crypto.getRandomValues(array);
+  const adj = adjectives[array[0] % adjectives.length];
+  const noun = nouns[array[1] % nouns.length];
+  const num = 1000 + (array[2] % 9000); // 1000 to 9999 (9000 combinations)
   return `${adj}-${noun}-${num}`;
 }
 

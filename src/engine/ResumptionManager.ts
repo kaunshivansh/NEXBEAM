@@ -4,11 +4,10 @@ export interface ResumptionState {
   sessionId: string;
   fileName: string;
   fileSize: number;
-  merkleRoot: string;
+  fileHash: string;
   chunkSize: number;
   completedChunks: boolean[];
   completedCount: number; // maintained incrementally
-  merkleLeaves?: string[]; // stored leaves
 }
 
 export class ResumptionManager {
@@ -28,8 +27,8 @@ export class ResumptionManager {
   static async findMatchingSession(
     fileName: string,
     fileSize: number,
-    merkleRoot: string
+    fileHash: string
   ): Promise<ResumptionState | null> {
-    return await SessionStore.findMatching(fileName, fileSize, merkleRoot);
+    return await SessionStore.findMatching(fileName, fileSize, fileHash);
   }
 }

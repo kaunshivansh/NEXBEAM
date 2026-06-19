@@ -1,0 +1,18 @@
+{
+  "name": "NEXBEAM - Secure Peer-to-Peer File Transfer",
+  "short_name": "NEXBEAM",
+  "description": "Secure, serverless peer-to-peer file transfer app utilizing end-to-end hybrid post-quantum cryptography.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#4f46e5",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

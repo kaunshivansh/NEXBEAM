@@ -19,6 +19,7 @@ interface SendScreenProps {
     metadata: TransferMetadata | null;
     transferResult: TransferResult | null;
     resetTransfer: () => void;
+    sasCode?: string | null;
   };
   onBack: () => void;
 }
@@ -155,7 +156,7 @@ export function SendScreen({
   if (connection && status === 'connected' && !isSending && !transferResult) {
     return (
       <div className="flex flex-col h-full items-center justify-center w-full">
-        <ConnectionStatus status={status} isSender={true} />
+        <ConnectionStatus status={status} isSender={true} sasCode={transfer.sasCode} />
         <div className="w-full mt-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
           <label className="w-full cursor-pointer group flex items-center justify-center gap-3 bg-indigo-500 hover:bg-indigo-600 text-white p-4 rounded-xl font-medium transition-all hover:scale-[1.02] active:scale-[0.98] focus-within:ring-2 focus-within:ring-indigo-500 focus-within:ring-offset-2 focus-within:ring-offset-slate-800">
             <FileIcon size={20} aria-hidden="true" />

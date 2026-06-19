@@ -43,7 +43,7 @@ export class KeyManager {
     ecdhSecret: Uint8Array,
     kemSecret: Uint8Array,
     transcript: Uint8Array
-  ): { senderKey: Uint8Array; receiverKey: Uint8Array } {
+  ): { senderKey: Uint8Array; receiverKey: Uint8Array; sas: string } {
     // Combine both secrets: ECDH (32 bytes) + KEM (32 bytes) = 64 bytes
     const combinedSecret = new Uint8Array(ecdhSecret.length + kemSecret.length);
     combinedSecret.set(ecdhSecret);
@@ -56,7 +56,13 @@ export class KeyManager {
     const senderKey = hkdf(sha3_256, combinedSecret, salt, new TextEncoder().encode('nexbeam-sender-key'), 32);
     const receiverKey = hkdf(sha3_256, combinedSecret, salt, new TextEncoder().encode('nexbeam-receiver-key'), 32);
 
-    return { senderKey, receiverKey };
+    // Derive Short Authentication String (SAS)
+    const sasBytes = hkdf(sha3_256, combinedSecret, salt, new TextEncoder().encode('nexbeam-sas'), 32);
+    const view = new DataView(sasBytes.buffer, sasBytes.byteOffset, sasBytes.byteLength);
+    const sasNum = view.getUint32(0, false) % 1000000;
+    const sas = String(sasNum).padStart(6, '0');
+
+    return { senderKey, receiverKey, sas };
   }
 
   // 5. Digital Signatures: sign & verify handshake transcript using ML-DSA-65

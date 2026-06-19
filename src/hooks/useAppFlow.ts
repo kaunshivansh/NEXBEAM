@@ -119,6 +119,7 @@ export function useAppFlow() {
   // Go back to main screen
   const handleBack = useCallback(() => {
     disconnect();
+    transfer.abandonSession();
     transfer.resetTransfer();
     setMode('idle');
     sendMachine({ type: 'CANCEL' });
@@ -128,20 +129,20 @@ export function useAppFlow() {
   }, [disconnect, transfer, initializePeer, sendMachine]);
 
   // Submit transfer pairing code
-  const handleConnectSubmit = useCallback((e?: React.FormEvent) => {
-    if (e) e.preventDefault();
+  const handleConnectSubmit = useCallback((code: string) => {
     setValidationError(null);
-    if (!isValidCodePhrase(codeInput)) {
+    if (!isValidCodePhrase(code)) {
       setValidationError('Invalid code phrase format. Code should be adjective-noun-4digits.');
       return;
     }
     sendMachine({ type: 'CONNECT' });
-    connectToPeer(codeInput);
-  }, [codeInput, connectToPeer, sendMachine]);
+    connectToPeer(code);
+  }, [connectToPeer, sendMachine, setValidationError]);
 
   // Retry action restoring previous screen context (Phase 6 requirement)
   const handleRetry = useCallback(() => {
     disconnect();
+    transfer.abandonSession();
     transfer.resetTransfer();
     setCodeInput('');
     setValidationError(null);

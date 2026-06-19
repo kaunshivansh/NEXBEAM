@@ -31,25 +31,12 @@ export type FileMetadataPayload = {
   size: number;
   fileType: string;
   chunkSize: number;
-  merkleRoot: string; // Hex encoded SHA3-256 Merkle root
-  merkleLeaves?: string[]; // Array of hex-encoded leaves
-};
-
-export type AckPayload = {
-  type: 'ack';
-  sessionId: string;
-  ackBitmap: string; // Hex encoded or base64 representation of bitmask
-  receivedCount: number;
+  fileHash: string; // Hex encoded SHA3-256 of the entire file
 };
 
 export type CompletePayload = {
   type: 'complete';
   sessionId: string;
-};
-
-export type ErrorPayload = {
-  type: 'error';
-  message: string;
 };
 
 export type ConnectionApprovedPayload = {
@@ -66,9 +53,7 @@ export type ControlMessage =
   | HandshakeMsgEncap
   | HandshakeMsgVerify
   | FileMetadataPayload
-  | AckPayload
   | SackPayload
   | CompletePayload
-  | ErrorPayload
   | ConnectionApprovedPayload
   | PingPayload;

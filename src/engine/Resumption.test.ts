@@ -47,7 +47,7 @@ describe('Resumption & SACK Protocol', () => {
 
       const loaded = await ResumptionManager.loadSessionState(state.sessionId);
       expect(loaded).not.toBeNull();
-      expect(loaded?.merkleRoot).toBe('merkle-hash-12345');
+      expect(loaded?.fileHash).toBe('merkle-hash-12345');
     });
 
     it('should resume an existing session when file metadata matches', async () => {
@@ -62,12 +62,11 @@ describe('Resumption & SACK Protocol', () => {
       const sessionId = originalState.sessionId;
 
       // 2. Mark some chunks as completed (simulating partial download)
-      await SessionManager.markChunkCompleted(sessionId, 0);
-      await SessionManager.markChunkCompleted(sessionId, 1);
-      await SessionManager.markChunkCompleted(sessionId, 4);
-
-      // Flush pending debounced saves so the resumed state is consistent
-      await SessionManager.flushPendingSave(sessionId);
+      originalState.completedChunks[0] = true;
+      originalState.completedChunks[1] = true;
+      originalState.completedChunks[4] = true;
+      originalState.completedCount = 3;
+      await ResumptionManager.saveSessionState(originalState);
 
       // 3. Request the session again simulating reconnect/resumption
       const resumedState = await SessionManager.getOrResumeSession(

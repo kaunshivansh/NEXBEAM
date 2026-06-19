@@ -65,4 +65,8 @@ export class ChunkScheduler {
   getWindowSize(): number {
     return this.cwnd;
   }
+
+  getRtt(): number {
+    return this.rtt;
+  }
 }

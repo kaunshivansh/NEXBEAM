@@ -21,6 +21,7 @@ interface ReceiveScreenProps {
     isReceiving: boolean;
     metadata: TransferMetadata | null;
     transferResult: TransferResult | null;
+    sasCode?: string | null;
   };
   onBack: () => void;
 }
@@ -74,7 +75,7 @@ export function ReceiveScreen({
 
   // 3. Connection success, waiting for file
   if (connection && status === 'connected' && !isReceiving && !transferResult) {
-    return <ConnectionStatus status={status} isSender={false} />;
+    return <ConnectionStatus status={status} isSender={false} sasCode={transfer.sasCode} />;
   }
 
   // 4. Transfer completed

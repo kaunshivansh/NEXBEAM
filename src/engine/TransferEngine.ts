@@ -1,14 +1,15 @@
 import { PQHandshake, type HandshakeResult } from '../crypto/PQHandshake';
 import { AEAD } from '../crypto/AEAD';
+import { Capacitor } from '@capacitor/core';
 import { ChunkStore } from './ChunkStore';
 import { SessionManager } from './SessionManager';
 import { ResumptionManager, type ResumptionState } from './ResumptionManager';
 import { ChunkScheduler } from './ChunkScheduler';
-import { TransferProtocol } from '../protocol/TransferProtocol';
 import type { SackPayload } from '../protocol/TransferProtocol';
 import type { ControlMessage, FileMetadataPayload } from '../protocol/MessageTypes';
 import { sha3_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, hexToBytes } from '../crypto/Integrity';
+import { telemetry } from '../utils/telemetry';
 
 export interface TransferEngineDelegate {
   onProgress: (progress: { progress: number; bytesTransferred: number; totalBytes: number; speed: number }) => void;
@@ -17,6 +18,7 @@ export interface TransferEngineDelegate {
   sendControlMessage: (msg: ControlMessage) => void;
   sendBinaryChunk: (data: Uint8Array) => void;
   getConnection?: () => unknown;
+  onHandshakeComplete?: (sas: string) => void;
 }
 
 export class TransferEngine {
@@ -58,6 +60,12 @@ export class TransferEngine {
   // Periodic retry loop to recover lost chunks and SACKs on unreliable transport
   private retryInterval: ReturnType<typeof setInterval> | null = null;
 
+  // Incremental SACK tracking
+  private sackBitsetBytes: Uint8Array | null = null;
+  private cumulativeAck = -1;
+  private cachedSackHex = '';
+  private sackDirty = false;
+
   constructor(isInitiator: boolean, delegate: TransferEngineDelegate) {
     this.isInitiator = isInitiator;
     this.delegate = delegate;
@@ -80,6 +88,9 @@ export class TransferEngine {
     this.decryptKey = result.receiverKey;
     this.handshakeCompleted = true;
     console.log('Post-Quantum hybrid handshake completed successfully!');
+    if (this.delegate.onHandshakeComplete) {
+      this.delegate.onHandshakeComplete(result.sas);
+    }
   }
 
   // Handle incoming control messages
@@ -99,17 +110,32 @@ export class TransferEngine {
     if (msg.type === 'metadata') {
       const meta = msg as FileMetadataPayload;
 
+      // Validate metadata limits and names
+      if (meta.size <= 0 || meta.chunkSize <= 0) {
+        this.delegate.onError('Invalid file size or chunk size.');
+        return;
+      }
+      const totalChunksCount = Math.ceil(meta.size / meta.chunkSize);
+      if (totalChunksCount > 2000000) {
+        this.delegate.onError('File requires too many chunks (exceeds limit).');
+        return;
+      }
+      if (!meta.name || meta.name.length > 255 || meta.name.includes('/') || meta.name.includes('\\') || meta.name.includes('..')) {
+        this.delegate.onError('Invalid file name.');
+        return;
+      }
+
       // Get or resume existing session dynamically
       this.sessionState = await SessionManager.getOrResumeSession(
         meta.name,
         meta.size,
-        meta.merkleRoot,
+        meta.fileHash,
         meta.chunkSize
       );
 
       // Validate resumed session metadata matches incoming metadata
       if (
-        this.sessionState.merkleRoot !== meta.merkleRoot ||
+        this.sessionState.fileHash !== meta.fileHash ||
         this.sessionState.chunkSize !== meta.chunkSize ||
         this.sessionState.fileSize !== meta.size
       ) {
@@ -117,7 +143,7 @@ export class TransferEngine {
         this.sessionState = await SessionManager.startNewSession(
           meta.name,
           meta.size,
-          meta.merkleRoot,
+          meta.fileHash,
           meta.chunkSize
         );
       }
@@ -125,6 +151,7 @@ export class TransferEngine {
       this.finalized = false;
       this.startTime = Date.now();
       this.initialCompletedCount = this.sessionState.completedCount;
+      this.initSackTracking();
 
       this.delegate.onProgress({
         progress: SessionManager.getProgress(this.sessionState),
@@ -193,6 +220,11 @@ export class TransferEngine {
       if (lastSentTime) {
         const rttSample = now - lastSentTime;
         this.scheduler.updateMetrics(rttSample, false);
+        telemetry.logEvent('rtt_update', {
+          rttSample,
+          targetSize: this.scheduler.getChunkSize(),
+          cwnd: this.scheduler.getWindowSize()
+        });
       }
 
       // Remove stale in-flight entries
@@ -285,6 +317,21 @@ export class TransferEngine {
       if (chunkIndex >= 0 && chunkIndex < this.sessionState.completedChunks.length && !this.sessionState.completedChunks[chunkIndex]) {
         this.sessionState.completedChunks[chunkIndex] = true;
         this.sessionState.completedCount++;
+
+        // Update incremental SACK state
+        if (this.sackBitsetBytes) {
+          this.sackBitsetBytes[chunkIndex >> 3] |= 1 << (chunkIndex & 7);
+
+          // Increment cumulativeAck if we received the next expected chunk
+          if (chunkIndex === this.cumulativeAck + 1) {
+            let next = chunkIndex;
+            while (next < this.sessionState.completedChunks.length && this.sessionState.completedChunks[next]) {
+              this.cumulativeAck = next;
+              next++;
+            }
+          }
+          this.sackDirty = true;
+        }
       }
       const saveStatePromise = this.saveSessionStateThrottled();
 
@@ -336,6 +383,23 @@ export class TransferEngine {
               'application/octet-stream'
             );
 
+            // Verify final hash integrity on web platform
+            if (!Capacitor.isNativePlatform() && result instanceof Blob) {
+              const hash = sha3_256.create();
+              const streamChunk = 1024 * 1024;
+              let offset = 0;
+              while (offset < result.size) {
+                const slice = result.slice(offset, Math.min(offset + streamChunk, result.size));
+                const buf = new Uint8Array(await slice.arrayBuffer());
+                hash.update(buf);
+                offset += streamChunk;
+              }
+              const calculatedHash = bytesToHex(hash.digest());
+              if (calculatedHash !== this.sessionState!.fileHash) {
+                throw new Error(`Integrity check failed: hash mismatch. Expected ${this.sessionState!.fileHash}, got ${calculatedHash}`);
+              }
+            }
+
             // Clean up session state and chunk caches
             try {
               await ResumptionManager.deleteSessionState(this.sessionState!.sessionId);
@@ -356,16 +420,19 @@ export class TransferEngine {
           } catch (err: unknown) {
             this.finalized = false;
             const msg = err instanceof Error ? err.message : String(err);
+            telemetry.logError(msg, 'TransferEngine: ReconstructFile');
             this.delegate.onError(`Failed to stitch file: ${msg}`);
           }
         }).catch((err: unknown) => {
           this.finalized = false;
           const msg = err instanceof Error ? err.message : String(err);
+          telemetry.logError(msg, 'TransferEngine: PendingWritesFinalization');
           this.delegate.onError(`Storage writes failed during finalization: ${msg}`);
         });
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
+      telemetry.logError(msg, 'TransferEngine: BlockDecryption');
       this.delegate.onError(`Block decryption failed: ${msg}`);
     }
   }
@@ -392,19 +459,20 @@ export class TransferEngine {
         hash.update(buf);
         offset += streamChunk;
       }
-      const merkleRoot = bytesToHex(hash.digest());
+      const fileHash = bytesToHex(hash.digest());
 
       // Get or resume existing session
       this.sessionState = await SessionManager.getOrResumeSession(
         file.name,
         file.size,
-        merkleRoot,
+        fileHash,
         chunkSize
       );
       this.finalized = false;
 
       this.startTime = Date.now();
       this.initialCompletedCount = this.sessionState.completedCount;
+      this.initSackTracking();
       this.nextUnsentIdx = 0;
       this.inFlight.clear();
 
@@ -416,7 +484,7 @@ export class TransferEngine {
         size: file.size,
         fileType: file.type,
         chunkSize,
-        merkleRoot,
+        fileHash,
       };
 
       this.delegate.sendControlMessage(meta);
@@ -432,12 +500,17 @@ export class TransferEngine {
 
   private sendSack() {
     if (!this.sessionState) return;
-    const sack = TransferProtocol.generateSack(this.sessionState.completedChunks);
+
+    if (this.sackDirty && this.sackBitsetBytes) {
+      this.cachedSackHex = bytesToHex(this.sackBitsetBytes);
+      this.sackDirty = false;
+    }
+
     this.delegate.sendControlMessage({
       type: 'sack',
       sessionId: this.sessionState.sessionId,
-      cumulativeAck: sack.cumulativeAck,
-      sackBitset: sack.sackBitset
+      cumulativeAck: this.cumulativeAck,
+      sackBitset: this.cachedSackHex
     });
   }
 
@@ -491,12 +564,22 @@ export class TransferEngine {
 
   private cleanStaleInFlight(): void {
     const now = Date.now();
-    const rttEstimate = this.scheduler['rtt'] || 100;
+    const rttEstimate = this.scheduler.getRtt();
     const staleThreshold = Math.max(500, rttEstimate * 3);
+    let lossDetected = false;
     for (const [idx, sentTime] of this.lastChunkTimes) {
       if (this.inFlight.has(idx) && now - sentTime > staleThreshold) {
         this.inFlight.delete(idx);
+        lossDetected = true;
       }
+    }
+    if (lossDetected) {
+      this.scheduler.updateMetrics(rttEstimate, true);
+      telemetry.logEvent('congestion_loss_detected', {
+        rttEstimate,
+        targetSize: this.scheduler.getChunkSize(),
+        cwnd: this.scheduler.getWindowSize()
+      });
     }
   }
 
@@ -612,5 +695,44 @@ export class TransferEngine {
     }
 
     return -1;
+  }
+
+  async abandonSession(): Promise<void> {
+    if (!this.sessionState) return;
+    try {
+      await ResumptionManager.deleteSessionState(this.sessionState.sessionId);
+      await ChunkStore.clearSession(this.sessionState.sessionId, this.sessionState.completedChunks.length);
+    } catch (err) {
+      console.error('Failed to abandon session:', err);
+    }
+  }
+
+  private initSackTracking(): void {
+    if (!this.sessionState) return;
+    const completed = this.sessionState.completedChunks;
+    const byteLen = Math.ceil(completed.length / 8);
+    this.sackBitsetBytes = new Uint8Array(byteLen);
+
+    // Find the highest continuous sequence of received chunks (cumulativeAck)
+    let cumulativeAck = -1;
+    for (let i = 0; i < completed.length; i++) {
+      if (completed[i]) {
+        cumulativeAck = i;
+        this.sackBitsetBytes[i >> 3] |= 1 << (i & 7);
+      } else {
+        break;
+      }
+    }
+    this.cumulativeAck = cumulativeAck;
+
+    // Fill in the rest of the bits for completed but out-of-order chunks
+    for (let i = cumulativeAck + 1; i < completed.length; i++) {
+      if (completed[i]) {
+        this.sackBitsetBytes[i >> 3] |= 1 << (i & 7);
+      }
+    }
+
+    this.cachedSackHex = bytesToHex(this.sackBitsetBytes);
+    this.sackDirty = false;
   }
 }

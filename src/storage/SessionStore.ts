@@ -22,13 +22,13 @@ class MemorySessionStore {
   static async findMatching(
     fileName: string,
     fileSize: number,
-    merkleRoot: string
+    fileHash: string
   ): Promise<ResumptionState | null> {
     for (const state of this.store.values()) {
       if (
         state.fileName === fileName &&
         state.fileSize === fileSize &&
-        state.merkleRoot === merkleRoot
+        state.fileHash === fileHash
       ) {
         return JSON.parse(JSON.stringify(state));
       }
@@ -46,12 +46,19 @@ export class SessionStore {
       return this.dbPromise;
     }
     this.dbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, 1);
+      const req = indexedDB.open(DB_NAME, 3);
       req.onupgradeneeded = () => {
         const db = req.result;
+        let store: IDBObjectStore;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
-          db.createObjectStore(STORE_NAME);
+          store = db.createObjectStore(STORE_NAME);
+        } else {
+          store = req.transaction!.objectStore(STORE_NAME);
         }
+        if (store.indexNames.contains('matching_idx')) {
+          store.deleteIndex('matching_idx');
+        }
+        store.createIndex('matching_idx', ['fileName', 'fileSize', 'fileHash'], { unique: false });
       };
       req.onsuccess = () => {
         resolve(req.result);
@@ -106,29 +113,39 @@ export class SessionStore {
   static async findMatching(
     fileName: string,
     fileSize: number,
-    merkleRoot: string
+    fileHash: string
   ): Promise<ResumptionState | null> {
     if (this.useMemory) {
-      return MemorySessionStore.findMatching(fileName, fileSize, merkleRoot);
+      return MemorySessionStore.findMatching(fileName, fileSize, fileHash);
     }
     const db = await this.openDB();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).openCursor();
-      const results: ResumptionState[] = [];
-      
-      req.onsuccess = () => {
-        const cursor = req.result;
-        if (!cursor) {
-          const match = results.find(
-            s => s.fileName === fileName && s.fileSize === fileSize && s.merkleRoot === merkleRoot
-          );
-          resolve(match ?? null);
-          return;
-        }
-        results.push(cursor.value as ResumptionState);
-        cursor.continue();
-      };
+      const store = tx.objectStore(STORE_NAME);
+      if (!store.indexNames.contains('matching_idx')) {
+        // Fallback to cursor scanning if index is not created yet
+        const req = store.openCursor();
+        const results: ResumptionState[] = [];
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor) {
+            const match = results.find(
+              s => s.fileName === fileName && s.fileSize === fileSize && s.fileHash === fileHash
+            );
+            resolve(match ?? null);
+            return;
+          }
+          results.push(cursor.value as ResumptionState);
+          cursor.continue();
+        };
+        req.onerror = () => reject(req.error);
+        return;
+      }
+
+      const index = store.index('matching_idx');
+      const range = IDBKeyRange.only([fileName, fileSize, fileHash]);
+      const req = index.get(range);
+      req.onsuccess = () => resolve(req.result ?? null);
       req.onerror = () => reject(req.error);
     });
   }

@@ -7,6 +7,7 @@ interface ConnectionStatusProps {
   pendingConnectionName?: string;
   onApprove?: () => void;
   onReject?: () => void;
+  sasCode?: string | null;
 }
 
 export function ConnectionStatus({ 
@@ -14,7 +15,8 @@ export function ConnectionStatus({
   isSender, 
   pendingConnectionName,
   onApprove, 
-  onReject 
+  onReject,
+  sasCode
 }: ConnectionStatusProps) {
   if (status === 'connecting') {
     return (
@@ -83,6 +85,15 @@ export function ConnectionStatus({
         <h3 className="text-xl font-bold text-white">
           {isSender ? 'Receiver Connected' : 'Connected!'}
         </h3>
+        
+        {sasCode && (
+          <div className="bg-slate-900 border border-slate-700 px-4 py-3 rounded-xl flex flex-col items-center gap-1 w-full shadow-inner">
+            <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Verification SAS Code</span>
+            <span className="text-3xl font-mono font-bold text-indigo-400 tracking-widest">{sasCode}</span>
+            <span className="text-[10px] text-slate-500 text-center mt-1">Confirm this code matches on both devices before sending sensitive files.</span>
+          </div>
+        )}
+
         <p className="text-slate-400 text-sm">
           {isSender ? 'Select a file to begin transfer directly to the receiver.' : 'Waiting for sender to select a file...'}
         </p>

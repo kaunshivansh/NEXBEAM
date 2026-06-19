@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { ForegroundService } from '@capawesome-team/capacitor-android-foreground-service';
 import { formatBytes } from '../utils/helpers';
@@ -16,6 +16,7 @@ interface ForegroundServiceProps {
 
 export function useForegroundService({ isSending, isReceiving, progress }: ForegroundServiceProps) {
   const isActive = isSending || isReceiving;
+  const lastUpdateRef = useRef<number>(0);
 
   useEffect(() => {
     if (Capacitor.getPlatform() !== 'android') return;
@@ -61,6 +62,13 @@ export function useForegroundService({ isSending, isReceiving, progress }: Foreg
   // Update background service notification text when progress or speed updates
   useEffect(() => {
     if (Capacitor.getPlatform() !== 'android' || !progress || !isActive) return;
+
+    const now = Date.now();
+    const isFinal = progress.progress === 100;
+    if (!isFinal && now - lastUpdateRef.current < 1000) {
+      return;
+    }
+    lastUpdateRef.current = now;
 
     const updateNotification = async () => {
       try {
