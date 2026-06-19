@@ -1,13 +1,23 @@
+import { bytesToHex } from './Integrity';
+
 export class AEAD {
+  private static keyCache = new Map<string, CryptoKey>();
+
   // Helper to import raw keys into Web Crypto API
   private static async importKey(rawKey: Uint8Array): Promise<CryptoKey> {
-    return await window.crypto.subtle.importKey(
+    const hex = bytesToHex(rawKey);
+    const cached = this.keyCache.get(hex);
+    if (cached) return cached;
+
+    const key = await window.crypto.subtle.importKey(
       'raw',
       rawKey as unknown as ArrayBufferView<ArrayBuffer>,
       { name: 'AES-GCM' },
       false,
       ['encrypt', 'decrypt']
     );
+    this.keyCache.set(hex, key);
+    return key;
   }
 
   // Generate a unique 96-bit (12-byte) nonce based on the chunk index

@@ -1,8 +1,12 @@
 export class IndexedChunkStore {
   private static DB_NAME = 'nexbeam_chunk_store';
   private static STORE_NAME = 'chunks';
+  private static dbInstance: IDBDatabase | null = null;
 
   private static openDB(): Promise<IDBDatabase> {
+    if (this.dbInstance) {
+      return Promise.resolve(this.dbInstance);
+    }
     return new Promise((resolve, reject) => {
       const request = indexedDB.open(this.DB_NAME, 1);
       
@@ -15,7 +19,8 @@ export class IndexedChunkStore {
       };
 
       request.onsuccess = (event: Event) => {
-        resolve((event.target as IDBOpenDBRequest).result);
+        this.dbInstance = (event.target as IDBOpenDBRequest).result;
+        resolve(this.dbInstance);
       };
 
       request.onerror = (event: Event) => {
