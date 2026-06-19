@@ -157,6 +157,11 @@ export class TransferEngine {
 
       // Write chunk to IndexedDB/Native file cache
       await ChunkStore.writeChunk(this.sessionState.sessionId, chunkIndex, decrypted);
+      
+      // Update in-memory state so SACK can be generated correctly from it
+      if (chunkIndex >= 0 && chunkIndex < this.sessionState.completedChunks.length) {
+        this.sessionState.completedChunks[chunkIndex] = true;
+      }
       SessionManager.markChunkCompleted(this.sessionState.sessionId, chunkIndex);
 
       const elapsed = (Date.now() - this.startTime) / 1000;
