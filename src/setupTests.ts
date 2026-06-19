@@ -55,7 +55,7 @@ const mockLocalStorage = new Proxy(baseMock, {
   }
 });
 
-Object.defineProperty(global, 'localStorage', {
+Object.defineProperty(globalThis, 'localStorage', {
   value: mockLocalStorage,
   writable: true,
 });

@@ -22,7 +22,6 @@
     "capacitor-zeroconf": "^4.0.0",
     "html5-qrcode": "^2.3.8",
     "lucide-react": "^1.21.0",
-    "mqtt": "^5.15.1",
     "peerjs": "^1.5.5",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",

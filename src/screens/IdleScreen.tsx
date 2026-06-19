@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { Send, Download, User } from 'lucide-react';
 import { DeviceList } from '../components/DeviceList';
 import type { LocalDevice } from '../components/DeviceList';
@@ -63,11 +64,13 @@ export function IdleScreen({
         </div>
       </div>
 
-      <DeviceList 
-        localDevices={localDevices}
-        discoveryError={discoveryError}
-        onConnect={onLocalConnect}
-      />
+      {Capacitor.isNativePlatform() && (
+        <DeviceList 
+          localDevices={localDevices}
+          discoveryError={discoveryError}
+          onConnect={onLocalConnect}
+        />
+      )}
     </div>
   );
 }
