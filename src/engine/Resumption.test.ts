@@ -44,8 +44,8 @@ describe('Resumption & SACK Protocol', () => {
   });
 
   describe('Session & Resumption Manager', () => {
-    it('should persist and load session state correctly in local storage', () => {
-      const state = SessionManager.startNewSession(
+    it('should persist and load session state correctly in local storage', async () => {
+      const state = await SessionManager.startNewSession(
         'test-archive.zip',
         5242880, // 5MB
         'merkle-hash-12345',
@@ -57,14 +57,14 @@ describe('Resumption & SACK Protocol', () => {
       expect(state.completedChunks.length).toBe(40); // 5MB / 128KB = 40 chunks
       expect(state.completedChunks.every(c => c === false)).toBe(true);
 
-      const loaded = ResumptionManager.loadSessionState(state.sessionId);
+      const loaded = await ResumptionManager.loadSessionState(state.sessionId);
       expect(loaded).not.toBeNull();
       expect(loaded?.merkleRoot).toBe('merkle-hash-12345');
     });
 
-    it('should resume an existing session when file metadata matches', () => {
+    it('should resume an existing session when file metadata matches', async () => {
       // 1. Start a session
-      const originalState = SessionManager.getOrResumeSession(
+      const originalState = await SessionManager.getOrResumeSession(
         'project.pdf',
         1048576, // 1MB (8 chunks of 128KB)
         'pdf-merkle-root',
@@ -74,12 +74,12 @@ describe('Resumption & SACK Protocol', () => {
       const sessionId = originalState.sessionId;
 
       // 2. Mark some chunks as completed (simulating partial download)
-      SessionManager.markChunkCompleted(sessionId, 0);
-      SessionManager.markChunkCompleted(sessionId, 1);
-      SessionManager.markChunkCompleted(sessionId, 4);
+      await SessionManager.markChunkCompleted(sessionId, 0);
+      await SessionManager.markChunkCompleted(sessionId, 1);
+      await SessionManager.markChunkCompleted(sessionId, 4);
 
       // 3. Request the session again simulating reconnect/resumption
-      const resumedState = SessionManager.getOrResumeSession(
+      const resumedState = await SessionManager.getOrResumeSession(
         'project.pdf',
         1048576,
         'pdf-merkle-root',
@@ -98,15 +98,15 @@ describe('Resumption & SACK Protocol', () => {
       expect(SessionManager.getProgress(resumedState)).toBe(37);
     });
 
-    it('should start a new session if file size or hash differs (prevent mismatch collisions)', () => {
-      const state1 = SessionManager.getOrResumeSession(
+    it('should start a new session if file size or hash differs (prevent mismatch collisions)', async () => {
+      const state1 = await SessionManager.getOrResumeSession(
         'data.bin',
         2048,
         'hash-A',
         1024
       );
 
-      const state2 = SessionManager.getOrResumeSession(
+      const state2 = await SessionManager.getOrResumeSession(
         'data.bin',
         2048,
         'hash-B', // different hash

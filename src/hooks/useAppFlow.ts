@@ -21,6 +21,10 @@ export function useAppFlow() {
   const lastModeRef = useRef<AppMode>('idle');
   const backPressRef = useRef(0);
 
+  const [username, setUsernameState] = useState<string>(() => {
+    return localStorage.getItem('nexbeam_username') || '';
+  });
+
   const {
     peerId,
     status,
@@ -32,11 +36,7 @@ export function useAppFlow() {
     initializePeer,
     connectToPeer,
     disconnect,
-  } = usePeer();
-
-  const [username, setUsernameState] = useState<string>(() => {
-    return localStorage.getItem('nexbeam_username') || '';
-  });
+  } = usePeer(username);
 
   const setUsername = useCallback((newUsername: string) => {
     setUsernameState(newUsername);

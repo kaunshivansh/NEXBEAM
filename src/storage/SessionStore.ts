@@ -1,0 +1,132 @@
+import type { ResumptionState } from '../engine/ResumptionManager';
+
+const DB_NAME = 'nexbeam_sessions';
+const STORE_NAME = 'sessions';
+
+class MemorySessionStore {
+  private static store = new Map<string, ResumptionState>();
+
+  static async save(state: ResumptionState): Promise<void> {
+    this.store.set(state.sessionId, JSON.parse(JSON.stringify(state)));
+  }
+
+  static async load(sessionId: string): Promise<ResumptionState | null> {
+    const val = this.store.get(sessionId);
+    return val ? JSON.parse(JSON.stringify(val)) : null;
+  }
+
+  static async delete(sessionId: string): Promise<void> {
+    this.store.delete(sessionId);
+  }
+
+  static async findMatching(
+    fileName: string,
+    fileSize: number,
+    merkleRoot: string
+  ): Promise<ResumptionState | null> {
+    for (const state of this.store.values()) {
+      if (
+        state.fileName === fileName &&
+        state.fileSize === fileSize &&
+        state.merkleRoot === merkleRoot
+      ) {
+        return JSON.parse(JSON.stringify(state));
+      }
+    }
+    return null;
+  }
+}
+
+export class SessionStore {
+  private static dbInstance: IDBDatabase | null = null;
+  private static useMemory = typeof window === 'undefined' || typeof window.indexedDB === 'undefined';
+
+  private static openDB(): Promise<IDBDatabase> {
+    if (this.dbInstance) {
+      return Promise.resolve(this.dbInstance);
+    }
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME);
+        }
+      };
+      req.onsuccess = () => {
+        this.dbInstance = req.result;
+        resolve(this.dbInstance);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  static async save(state: ResumptionState): Promise<void> {
+    if (this.useMemory) {
+      return MemorySessionStore.save(state);
+    }
+    const db = await this.openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(state, state.sessionId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  static async load(sessionId: string): Promise<ResumptionState | null> {
+    if (this.useMemory) {
+      return MemorySessionStore.load(sessionId);
+    }
+    const db = await this.openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(sessionId);
+      req.onsuccess = () => resolve(req.result ?? null);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  static async delete(sessionId: string): Promise<void> {
+    if (this.useMemory) {
+      return MemorySessionStore.delete(sessionId);
+    }
+    const db = await this.openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(sessionId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  static async findMatching(
+    fileName: string,
+    fileSize: number,
+    merkleRoot: string
+  ): Promise<ResumptionState | null> {
+    if (this.useMemory) {
+      return MemorySessionStore.findMatching(fileName, fileSize, merkleRoot);
+    }
+    const db = await this.openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).openCursor();
+      const results: ResumptionState[] = [];
+      
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          const match = results.find(
+            s => s.fileName === fileName && s.fileSize === fileSize && s.merkleRoot === merkleRoot
+          );
+          resolve(match ?? null);
+          return;
+        }
+        results.push(cursor.value as ResumptionState);
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error);
+    });
+  }
+}

@@ -2,12 +2,12 @@ import { PQHandshake, type HandshakeResult } from '../crypto/PQHandshake';
 import { AEAD } from '../crypto/AEAD';
 import { ChunkStore } from './ChunkStore';
 import { SessionManager } from './SessionManager';
+import { ResumptionManager, type ResumptionState } from './ResumptionManager';
 import { ChunkScheduler } from './ChunkScheduler';
 import { TransferProtocol } from '../protocol/TransferProtocol';
 import type { SackPayload } from '../protocol/TransferProtocol';
 import type { ControlMessage, FileMetadataPayload } from '../protocol/MessageTypes';
 import { bytesToHex, computeSHA3, buildMerkleRoot } from '../crypto/Integrity';
-import type { ResumptionState } from './ResumptionManager';
 
 export interface TransferEngineDelegate {
   onProgress: (progress: { progress: number; bytesTransferred: number; totalBytes: number; speed: number }) => void;
@@ -15,6 +15,7 @@ export interface TransferEngineDelegate {
   onError: (message: string) => void;
   sendControlMessage: (msg: ControlMessage) => void;
   sendBinaryChunk: (data: Uint8Array) => void;
+  getConnection?: () => unknown;
 }
 
 export class TransferEngine {
@@ -37,6 +38,10 @@ export class TransferEngine {
   // Timing metrics for RTT and throughput
   private startTime = 0;
   private lastChunkTimes = new Map<number, number>();
+
+  // SACK debouncing (coalescing)
+  private sackScheduled = false;
+  private sackTimeout: ReturnType<typeof setTimeout> | null = null;
 
   constructor(isInitiator: boolean, delegate: TransferEngineDelegate) {
     this.isInitiator = isInitiator;
@@ -78,22 +83,73 @@ export class TransferEngine {
 
     if (msg.type === 'metadata') {
       const meta = msg as FileMetadataPayload;
-      // Get or resume existing session dynamically (Phase Resumption Goal)
-      this.sessionState = SessionManager.getOrResumeSession(
+      
+      // Get or resume existing session dynamically
+      this.sessionState = await SessionManager.getOrResumeSession(
         meta.name,
         meta.size,
         meta.merkleRoot,
-        meta.chunkSize
+        meta.chunkSize,
+        meta.merkleLeaves
       );
-      this.finalized = false;
+
+      // Validate resumed session metadata matches incoming metadata (Optimization 13)
+      if (
+        this.sessionState.merkleRoot !== meta.merkleRoot ||
+        this.sessionState.chunkSize !== meta.chunkSize ||
+        this.sessionState.fileSize !== meta.size
+      ) {
+        await ResumptionManager.deleteSessionState(this.sessionState.sessionId);
+        this.sessionState = await SessionManager.startNewSession(
+          meta.name,
+          meta.size,
+          meta.merkleRoot,
+          meta.chunkSize,
+          meta.merkleLeaves
+        );
+      }
       
+      this.finalized = false;
       this.startTime = Date.now();
+      
       this.delegate.onProgress({
         progress: SessionManager.getProgress(this.sessionState),
-        bytesTransferred: this.sessionState.completedChunks.filter(Boolean).length * meta.chunkSize,
-        totalBytes: meta.size,
+        bytesTransferred: Math.min(
+          this.sessionState.completedCount * this.sessionState.chunkSize,
+          this.sessionState.fileSize
+        ),
+        totalBytes: this.sessionState.fileSize,
         speed: 0
       });
+
+      // Check if file is already fully received (fixes the stuck screen bug!)
+      if (this.sessionState.completedCount === this.sessionState.completedChunks.length && !this.finalized) {
+        this.finalized = true;
+        this.forceFlushSack(); // Force SACK acknowledgement immediately
+        try {
+          const result = await ChunkStore.finalizeFile(
+            this.sessionState.sessionId,
+            this.sessionState.completedChunks.length,
+            this.sessionState.fileName,
+            'application/octet-stream'
+          );
+
+          this.delegate.onSuccess(
+            result,
+            this.sessionState.fileName
+          );
+
+          this.delegate.sendControlMessage({
+            type: 'complete',
+            sessionId: this.sessionState.sessionId
+          });
+        } catch (err: unknown) {
+          this.finalized = false;
+          const msg = err instanceof Error ? err.message : String(err);
+          this.delegate.onError(`Failed to stitch file: ${msg}`);
+        }
+        return;
+      }
 
       // Request missing chunks by sending the SACK bitmap back
       this.sendSack();
@@ -114,13 +170,20 @@ export class TransferEngine {
       // Mark peer completed chunks based on SACK
       const completed = this.sessionState.completedChunks;
       for (let i = 0; i <= sack.cumulativeAck; i++) {
-        completed[i] = true;
+        if (!completed[i]) {
+          completed[i] = true;
+          this.sessionState.completedCount++;
+        }
       }
       for (const idx of sack.sackList) {
-        completed[idx] = true;
+        if (!completed[idx]) {
+          completed[idx] = true;
+          this.sessionState.completedCount++;
+        }
       }
+      await ResumptionManager.saveSessionState(this.sessionState);
 
-      const completedCount = completed.filter(Boolean).length;
+      const completedCount = this.sessionState.completedCount;
       const bytesTransferred = completedCount * this.sessionState.chunkSize;
       const elapsed = (Date.now() - this.startTime) / 1000;
 
@@ -139,6 +202,11 @@ export class TransferEngine {
       if (!this.sessionState) return;
       this.delegate.onSuccess('File sent successfully!', this.sessionState.fileName);
     }
+
+    else if (msg.type === 'ping') {
+      // Keepalive ping no-op
+      return;
+    }
   }
 
   // Handle incoming encrypted binary data blocks
@@ -154,20 +222,28 @@ export class TransferEngine {
       // Decrypt chunk dynamically using AES-GCM
       const decrypted = await AEAD.decryptChunk(this.decryptKey, chunkIndex, ciphertext);
 
-      // Verify block integrity using SHA3-256 (Merkle Leaf Validation)
-      // In a full Merkle Tree we can verify paths, but check leaf matches is standard.
+      // Verify block integrity using SHA3-256 (Merkle Leaf Validation - Optimization 8)
+      if (this.sessionState.merkleLeaves) {
+        const leafHash = bytesToHex(computeSHA3(decrypted));
+        const expectedLeaf = this.sessionState.merkleLeaves[chunkIndex];
+        if (expectedLeaf && leafHash !== expectedLeaf) {
+          this.delegate.onError(`Merkle leaf mismatch at chunk ${chunkIndex} — data integrity violation`);
+          return;
+        }
+      }
 
       // Write chunk to IndexedDB/Native file cache
       await ChunkStore.writeChunk(this.sessionState.sessionId, chunkIndex, decrypted);
       
       // Update in-memory state so SACK can be generated correctly from it
-      if (chunkIndex >= 0 && chunkIndex < this.sessionState.completedChunks.length) {
+      if (chunkIndex >= 0 && chunkIndex < this.sessionState.completedChunks.length && !this.sessionState.completedChunks[chunkIndex]) {
         this.sessionState.completedChunks[chunkIndex] = true;
+        this.sessionState.completedCount++;
       }
-      SessionManager.markChunkCompleted(this.sessionState.sessionId, chunkIndex);
+      await SessionManager.markChunkCompleted(this.sessionState.sessionId, chunkIndex);
 
       const elapsed = (Date.now() - this.startTime) / 1000;
-      const completedCount = this.sessionState.completedChunks.filter(Boolean).length;
+      const completedCount = this.sessionState.completedCount;
       const bytesTransferred = completedCount * this.sessionState.chunkSize;
       
       this.delegate.onProgress({
@@ -177,12 +253,13 @@ export class TransferEngine {
         speed: elapsed > 0 ? bytesTransferred / elapsed : 0
       });
 
-      // Send SACK acknowledgement back to sender
-      this.sendSack();
+      // Send SACK acknowledgement back to sender (Optimization 6: debounced)
+      this.scheduleSack();
 
       // Check if file is fully received and not already finalized
       if (completedCount === this.sessionState.completedChunks.length && !this.finalized) {
         this.finalized = true;
+        this.forceFlushSack(); // Force final SACK immediately
         try {
           const result = await ChunkStore.finalizeFile(
             this.sessionState.sessionId,
@@ -232,14 +309,16 @@ export class TransferEngine {
         const buf = new Uint8Array(await slice.arrayBuffer());
         leaves.push(computeSHA3(buf));
       }
+      const merkleLeaves = leaves.map(bytesToHex);
       const merkleRoot = bytesToHex(buildMerkleRoot(leaves));
 
       // Get or resume existing session
-      this.sessionState = SessionManager.getOrResumeSession(
+      this.sessionState = await SessionManager.getOrResumeSession(
         file.name,
         file.size,
         merkleRoot,
-        chunkSize
+        chunkSize,
+        merkleLeaves
       );
       this.finalized = false;
 
@@ -253,7 +332,8 @@ export class TransferEngine {
         size: file.size,
         fileType: file.type,
         chunkSize,
-        merkleRoot
+        merkleRoot,
+        merkleLeaves
       };
 
       this.delegate.sendControlMessage(meta);
@@ -274,16 +354,52 @@ export class TransferEngine {
     });
   }
 
-  private async sendNextBatch() {
+  private scheduleSack(): void {
+    if (this.sackScheduled) return;
+    this.sackScheduled = true;
+    this.sackTimeout = setTimeout(() => {
+      this.sackScheduled = false;
+      this.sackTimeout = null;
+      this.sendSack();
+    }, 8);
+  }
+
+  private forceFlushSack(): void {
+    if (this.sackTimeout) {
+      clearTimeout(this.sackTimeout);
+      this.sackTimeout = null;
+    }
+    this.sackScheduled = false;
+    this.sendSack();
+  }
+
+  private async drainIfNeeded(): Promise<void> {
+    if (!this.delegate.getConnection) return;
+    const conn = this.delegate.getConnection();
+    if (!conn) return;
+    const dc = (conn as unknown as { dataChannel?: RTCDataChannel }).dataChannel;
+    if (!dc) return;
+    const HIGH_WATER = 4 * 1024 * 1024; // 4MB high-water mark
+    if (dc.bufferedAmount > HIGH_WATER) {
+      await new Promise<void>(resolve => {
+        const onLow = () => {
+          dc.removeEventListener('bufferedamountlow', onLow);
+          resolve();
+        };
+        dc.addEventListener('bufferedamountlow', onLow);
+      });
+    }
+  }
+
+  private async sendNextBatch(): Promise<void> {
     if (!this.encryptKey || !this.sessionState || !this.file) return;
 
-    const completed = this.sessionState.completedChunks;
+    const { completedChunks, chunkSize, fileSize } = this.sessionState;
     const windowSize = this.scheduler.getWindowSize();
-    const chunkSize = this.sessionState.chunkSize;
-    const totalChunks = completed.length;
+    const totalChunks = completedChunks.length;
 
     // Get the SACK status of the receiver (we map out-of-order chunks received)
-    const sack = TransferProtocol.generateSack(completed);
+    const sack = TransferProtocol.generateSack(completedChunks);
 
     // Compute the next set of chunk indexes to send using sliding window
     const sequence = TransferProtocol.getNextChunkSequence(
@@ -291,29 +407,34 @@ export class TransferEngine {
       sack.sackList,
       totalChunks,
       windowSize,
-      completed
+      completedChunks
     );
 
-    for (const idx of sequence) {
-      this.lastChunkTimes.set(idx, Date.now());
+    if (sequence.length === 0) return;
 
-      // Read slice
-      const start = idx * chunkSize;
-      const end = Math.min(start + chunkSize, this.sessionState.fileSize);
-      const slice = this.file.slice(start, end);
-      const arrayBuffer = await slice.arrayBuffer();
-      
-      // Encrypt chunk using AES-GCM
-      const encrypted = await AEAD.encryptChunk(this.encryptKey, idx, new Uint8Array(arrayBuffer));
-      
-      // Data format: [4 bytes chunkIndex] + [IV/AES-GCM encrypted payload]
-      const data = new Uint8Array(4 + encrypted.byteLength);
-      const view = new DataView(data.buffer);
-      view.setUint32(0, idx, false); // big-endian
-      data.set(encrypted, 4);
+    // Fan out reads + encrypts concurrently (Optimization 2)
+    const encryptedChunks = await Promise.all(
+      sequence.map(async (idx) => {
+        const start = idx * chunkSize;
+        const end = Math.min(start + chunkSize, fileSize);
+        const slice = this.file!.slice(start, end);
+        const arrayBuffer = await slice.arrayBuffer();
+        const encrypted = await AEAD.encryptChunk(this.encryptKey!, idx, new Uint8Array(arrayBuffer));
+        
+        // Data format: [4 bytes chunkIndex] + [IV/AES-GCM encrypted payload]
+        const data = new Uint8Array(4 + encrypted.byteLength);
+        const view = new DataView(data.buffer);
+        view.setUint32(0, idx, false); // big-endian
+        data.set(encrypted, 4);
 
-      // Send block
-      this.delegate.sendBinaryChunk(data);
+        this.lastChunkTimes.set(idx, Date.now());
+        return data;
+      })
+    );
+
+    for (const frame of encryptedChunks) {
+      await this.drainIfNeeded();
+      this.delegate.sendBinaryChunk(frame);
     }
   }
 }

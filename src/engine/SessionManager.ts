@@ -1,13 +1,14 @@
 import { ResumptionManager, type ResumptionState } from './ResumptionManager';
 
 export class SessionManager {
-  static startNewSession(
+  static async startNewSession(
     fileName: string,
     fileSize: number,
     merkleRoot: string,
-    chunkSize: number
-  ): ResumptionState {
-    const sessionId = `session-${Math.random().toString(36).substring(2, 15)}-${Date.now()}`;
+    chunkSize: number,
+    merkleLeaves?: string[]
+  ): Promise<ResumptionState> {
+    const sessionId = `session-${crypto.randomUUID()}-${Date.now()}`;
     const totalChunks = Math.ceil(fileSize / chunkSize);
     const completedChunks = new Array(totalChunks).fill(false);
 
@@ -17,43 +18,65 @@ export class SessionManager {
       fileSize,
       merkleRoot,
       chunkSize,
-      completedChunks
+      completedChunks,
+      completedCount: 0,
+      merkleLeaves
     };
 
-    ResumptionManager.saveSessionState(state);
+    await ResumptionManager.saveSessionState(state);
     return state;
   }
 
-  static getOrResumeSession(
+  static async getOrResumeSession(
     fileName: string,
     fileSize: number,
     merkleRoot: string,
-    chunkSize: number
-  ): ResumptionState {
+    chunkSize: number,
+    merkleLeaves?: string[]
+  ): Promise<ResumptionState> {
     // Check if there is an existing session we can resume
-    const existing = ResumptionManager.findMatchingSession(fileName, fileSize, merkleRoot);
+    const existing = await ResumptionManager.findMatchingSession(fileName, fileSize, merkleRoot);
     if (existing) {
       console.log('Resuming existing file transfer session:', existing.sessionId);
+      
+      // Upgrade existing session state to support O(1) progress if it doesn't exist
+      if (typeof existing.completedCount !== 'number') {
+        existing.completedCount = existing.completedChunks.filter(Boolean).length;
+      }
+      
+      // Ensure we carry over or store merkleLeaves if they are provided but missing
+      if (merkleLeaves && (!existing.merkleLeaves || existing.merkleLeaves.length === 0)) {
+        existing.merkleLeaves = merkleLeaves;
+        await ResumptionManager.saveSessionState(existing);
+      }
+      
       return existing;
     }
 
-    return this.startNewSession(fileName, fileSize, merkleRoot, chunkSize);
+    return await this.startNewSession(fileName, fileSize, merkleRoot, chunkSize, merkleLeaves);
   }
 
-  static markChunkCompleted(sessionId: string, chunkIndex: number): void {
-    const state = ResumptionManager.loadSessionState(sessionId);
+  static async markChunkCompleted(sessionId: string, chunkIndex: number): Promise<void> {
+    const state = await ResumptionManager.loadSessionState(sessionId);
     if (!state) return;
 
-    if (chunkIndex >= 0 && chunkIndex < state.completedChunks.length) {
+    if (chunkIndex >= 0 && chunkIndex < state.completedChunks.length && !state.completedChunks[chunkIndex]) {
       state.completedChunks[chunkIndex] = true;
-      ResumptionManager.saveSessionState(state);
+      if (typeof state.completedCount !== 'number') {
+        state.completedCount = state.completedChunks.filter(Boolean).length;
+      } else {
+        state.completedCount++;
+      }
+      await ResumptionManager.saveSessionState(state);
     }
   }
 
   static getProgress(state: ResumptionState): number {
     const total = state.completedChunks.length;
     if (total === 0) return 100;
-    const completedCount = state.completedChunks.filter(Boolean).length;
+    const completedCount = typeof state.completedCount === 'number'
+      ? state.completedCount
+      : state.completedChunks.filter(Boolean).length;
     return Math.floor((completedCount / total) * 100);
   }
 }

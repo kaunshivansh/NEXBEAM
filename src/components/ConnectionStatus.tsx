@@ -12,6 +12,7 @@ interface ConnectionStatusProps {
 export function ConnectionStatus({ 
   status, 
   isSender, 
+  pendingConnectionName,
   onApprove, 
   onReject 
 }: ConnectionStatusProps) {
@@ -40,10 +41,16 @@ export function ConnectionStatus({
           <ShieldAlert size={32} />
         </div>
         <h3 className="text-xl font-bold text-white" id="approval-title">Connection Request</h3>
-        <p className="text-slate-300 text-sm" id="approval-desc">
+        <p className="text-slate-300 text-sm text-center" id="approval-desc">
           {isSender 
-            ? 'An incoming client wants to connect to download files. Do you want to approve this connection?'
-            : 'An incoming client wants to connect to send files. Do you want to approve this connection?'}
+            ? <>
+                An incoming client <span className="font-semibold text-indigo-400">{pendingConnectionName || 'Unknown'}</span> wants to connect to download files.
+                <br />Do you want to approve this connection?
+              </>
+            : <>
+                An incoming client <span className="font-semibold text-indigo-400">{pendingConnectionName || 'Unknown'}</span> wants to connect to send files.
+                <br />Do you want to approve this connection?
+              </>}
         </p>
         <div className="flex gap-4 w-full mt-2">
           <button

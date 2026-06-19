@@ -1,7 +1,8 @@
 export class ChunkScheduler {
-  private currentChunkSize = 128 * 1024;
-  private cwnd = 4; // Congestion window (number of parallel chunks)
-  private ssthresh = 16;
+  private currentChunkSize = 256 * 1024; // Start at 256KB for performance
+  private cwnd = 16;                     // Aggressive initial window for LAN
+  private ssthresh = 64;                 // Higher ssthresh before CA kicks in
+  private maxCwnd = 128;                 // Hard cap to prevent runaway
   
   private rtt = 100; // default 100ms
   private lossCount = 0;
@@ -11,7 +12,9 @@ export class ChunkScheduler {
   updateMetrics(rttSample: number, lossDetected: boolean): void {
     this.rtt = 0.9 * this.rtt + 0.1 * rttSample; // smoothed RTT
 
-    if (lossDetected) {
+    const isCongested = lossDetected || rttSample > 500;
+
+    if (isCongested) {
       this.lossCount++;
       this.successCount = 0;
       
@@ -19,8 +22,8 @@ export class ChunkScheduler {
       this.ssthresh = Math.max(2, Math.floor(this.cwnd / 2));
       this.cwnd = this.ssthresh;
 
-      // Shrink chunk size to maintain reliability in poor conditions
-      this.currentChunkSize = Math.max(64 * 1024, this.currentChunkSize / 2);
+      // Shrink chunk size to maintain reliability in poor conditions (min 128KB)
+      this.currentChunkSize = Math.max(128 * 1024, this.currentChunkSize / 2);
     } else {
       this.successCount++;
       
@@ -35,9 +38,10 @@ export class ChunkScheduler {
           this.successCount = 0;
         }
       }
+      this.cwnd = Math.min(this.maxCwnd, this.cwnd);
 
       // If RTT is low, increase chunk size to reduce frame overhead
-      if (this.rtt < 50 && this.successCount > 10) {
+      if (this.rtt < 50 && this.successCount > this.cwnd) {
         this.currentChunkSize = Math.min(1024 * 1024, this.currentChunkSize * 2);
       } else if (this.rtt > 150) {
         // High RTT, drop chunk size to prevent blocking WebRTC channel
@@ -45,7 +49,7 @@ export class ChunkScheduler {
       }
     }
 
-    console.log(`Scheduler stats: cwnd=${this.cwnd}, chunk={${this.currentChunkSize / 1024}KB}, rtt=${Math.round(this.rtt)}ms`);
+    console.log(`Scheduler stats: cwnd=${this.cwnd}, chunk=${this.currentChunkSize / 1024}KB, rtt=${Math.round(this.rtt)}ms`);
   }
 
   getChunkSize(): number {

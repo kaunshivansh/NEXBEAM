@@ -30,28 +30,31 @@ export class TransferProtocol {
     return { cumulativeAck, sackList };
   }
 
-  // Determine the next set of chunk indexes the sender should transmit
+  // Determine the next set of chunk indexes the sender should transmit (prioritizing holes)
   static getNextChunkSequence(
     cumulativeAck: number,
     sackList: number[],
     totalChunks: number,
     windowSize: number,
-    completed: boolean[] // Optional sender-side record of acknowledged chunks
+    completed: boolean[]
   ): number[] {
-    const sequence: number[] = [];
     const sackSet = new Set(sackList);
+    const sequence: number[] = [];
 
-    // Starting from the first unacknowledged chunk
-    let idx = cumulativeAck + 1;
-
-    while (sequence.length < windowSize && idx < totalChunks) {
-      const isPeerAcked = sackSet.has(idx);
-      const isSelfAcked = completed[idx];
-
-      if (!isPeerAcked && !isSelfAcked) {
-        sequence.push(idx);
+    // Phase 1: Fill holes between cumulativeAck+1 and the first SACK entry (retransmits first)
+    const firstSack = sackList.length > 0 ? sackList[0] : totalChunks;
+    for (let i = cumulativeAck + 1; i < firstSack && sequence.length < windowSize; i++) {
+      if (!completed[i] && !sackSet.has(i)) {
+        sequence.push(i);
       }
-      idx++;
+    }
+
+    // Phase 2: Send new chunks beyond the highest SACK entry
+    const highestSack = sackList.length > 0 ? sackList[sackList.length - 1] : cumulativeAck;
+    for (let i = highestSack + 1; i < totalChunks && sequence.length < windowSize; i++) {
+      if (!completed[i] && !sackSet.has(i)) {
+        sequence.push(i);
+      }
     }
 
     return sequence;

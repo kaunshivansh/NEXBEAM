@@ -32,6 +32,7 @@ export type FileMetadataPayload = {
   fileType: string;
   chunkSize: number;
   merkleRoot: string; // Hex encoded SHA3-256 Merkle root
+  merkleLeaves?: string[]; // Array of hex-encoded leaves
 };
 
 export type AckPayload = {
@@ -55,6 +56,10 @@ export type ConnectionApprovedPayload = {
   type: 'connection_approved';
 };
 
+export type PingPayload = {
+  type: 'ping';
+};
+
 export type ControlMessage =
   | HandshakeMsgInit
   | HandshakeMsgResponse
@@ -65,5 +70,5 @@ export type ControlMessage =
   | SackPayload
   | CompletePayload
   | ErrorPayload
-  | ConnectionApprovedPayload;
-
+  | ConnectionApprovedPayload
+  | PingPayload;

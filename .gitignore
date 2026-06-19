@@ -22,3 +22,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# macOS metadata
+__MACOSX/
+.DS_Store
+*.AppleDouble

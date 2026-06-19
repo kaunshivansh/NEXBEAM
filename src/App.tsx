@@ -13,6 +13,7 @@ export default function App() {
     status,
     error,
     connection,
+    pendingConnection,
     approveConnection,
     rejectConnection,
     connectToPeer,
@@ -75,6 +76,10 @@ export default function App() {
               isSender={mode === 'send'}
               onApprove={approveConnection}
               onReject={rejectConnection}
+              pendingConnectionName={
+                pendingConnection?.metadata?.username || 
+                pendingConnection?.peer?.replace('nexbeam-', '')
+              }
             />
           ) : mode === 'idle' ? (
             <IdleScreen 

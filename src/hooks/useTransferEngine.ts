@@ -136,6 +136,7 @@ export function useTransferEngine(connection: DataConnection | null) {
       sendBinaryChunk: (data: Uint8Array) => {
         connection.send(data);
       },
+      getConnection: () => connection,
     };
 
     const engine = new TransferEngine(isInitiator, delegate);

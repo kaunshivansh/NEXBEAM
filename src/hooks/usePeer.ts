@@ -17,7 +17,7 @@ export interface CustomConnection extends DataConnection {
   isInitiator?: boolean;
 }
 
-export function usePeer() {
+export function usePeer(username?: string) {
   const [peerId, setPeerId] = useState<string | null>(null);
   const [status, setStatus] = useState<PeerStatus>('disconnected');
   const [error, setError] = useState<string | null>(null);
@@ -26,6 +26,7 @@ export function usePeer() {
   
   const peerRef = useRef<Peer | null>(null);
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const keepaliveIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Register a timeout to clean up on unmount or reset
   const setTrackedTimeout = useCallback((fn: () => void, ms: number) => {
@@ -40,23 +41,57 @@ export function usePeer() {
   }, []);
 
   const setupConnection = useCallback((conn: DataConnection) => {
+    const configureDataChannel = () => {
+      const dc = (conn as unknown as { dataChannel?: RTCDataChannel }).dataChannel;
+      if (dc) {
+        dc.bufferedAmountLowThreshold = 256 * 1024; // 256KB low-water threshold
+      }
+    };
+
+    let lastSentAt = Date.now();
+    const originalSend = conn.send.bind(conn);
+    conn.send = (data: unknown, chunked?: boolean) => {
+      lastSentAt = Date.now();
+      return originalSend(data, chunked);
+    };
+
+    if (keepaliveIntervalRef.current) {
+      clearInterval(keepaliveIntervalRef.current);
+    }
+    
+    keepaliveIntervalRef.current = setInterval(() => {
+      if (conn.open && Date.now() - lastSentAt > 20_000) {
+        conn.send({ type: 'ping' });
+      }
+    }, 20_000);
+
     if (conn.open) {
+      configureDataChannel();
       setConnection(conn);
       setStatus('connected');
     }
 
     conn.on('open', () => {
+      configureDataChannel();
       setConnection(conn);
       setStatus('connected');
     });
 
     conn.on('close', () => {
+      if (keepaliveIntervalRef.current) {
+        clearInterval(keepaliveIntervalRef.current);
+        keepaliveIntervalRef.current = null;
+      }
       setConnection(null);
       setStatus('disconnected');
     });
 
     conn.on('error', (err) => {
       console.error('Connection error:', err);
+      if (keepaliveIntervalRef.current) {
+        clearInterval(keepaliveIntervalRef.current);
+        keepaliveIntervalRef.current = null;
+      }
       setError(err.message);
       setConnection(null);
       setStatus('error');
@@ -90,6 +125,11 @@ export function usePeer() {
     }
     
     clearTrackedTimeouts();
+    if (keepaliveIntervalRef.current) {
+      clearInterval(keepaliveIntervalRef.current);
+      keepaliveIntervalRef.current = null;
+    }
+    
     setStatus('connecting');
     setError(null);
     setConnection(null);
@@ -226,7 +266,9 @@ export function usePeer() {
       setError(null);
 
       const conn = peerRef.current.connect(`nexbeam-${targetId}`, {
-        reliable: true,
+        reliable: false,         // Use unordered, unreliable SCTP
+        serialization: 'binary', // Force binary mode to skip msgpack overhead
+        metadata: { username }   // Pass username to sender
       });
       (conn as CustomConnection).isInitiator = true;
 
@@ -246,6 +288,10 @@ export function usePeer() {
       }, 15000);
 
       conn.on('open', () => {
+        const dc = (conn as unknown as { dataChannel?: RTCDataChannel }).dataChannel;
+        if (dc) {
+          dc.bufferedAmountLowThreshold = 256 * 1024; // 256KB low-water threshold
+        }
         clearTimeout(handshakeTimeout);
         console.log('Connection established successfully on attempt', attempts);
         setupConnection(conn);
@@ -266,10 +312,14 @@ export function usePeer() {
     };
 
     attemptConnect();
-  }, [setupConnection, setTrackedTimeout]);
+  }, [setupConnection, setTrackedTimeout, username]);
 
   const disconnect = useCallback(() => {
     clearTrackedTimeouts();
+    if (keepaliveIntervalRef.current) {
+      clearInterval(keepaliveIntervalRef.current);
+      keepaliveIntervalRef.current = null;
+    }
     if (peerRef.current) {
       peerRef.current.destroy();
       peerRef.current = null;
@@ -305,6 +355,9 @@ export function usePeer() {
   useEffect(() => {
     return () => {
       clearTrackedTimeouts();
+      if (keepaliveIntervalRef.current) {
+        clearInterval(keepaliveIntervalRef.current);
+      }
       if (peerRef.current) {
         peerRef.current.destroy();
       }
